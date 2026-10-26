@@ -1,0 +1,25 @@
+{
+  "name": "@obsurve/cli",
+  "version": "0.1.0",
+  "main": "dist/index.js",
+  "bin": {
+    "loop": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@obsurve/core": "*",
+    "@obsurve/demo": "*",
+    "chalk": "^4.1.2",
+    "commander": "^11.1.0",
+    "cli-table3": "^0.6.3",
+    "ora": "^5.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "typescript": "^5.3.0"
+  }
+}
