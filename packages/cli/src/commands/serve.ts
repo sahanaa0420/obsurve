@@ -3,7 +3,7 @@ import { Storage, OTLPReceiver } from '@obsurve/core';
 export async function serveCommand() {
   console.log('🚀 Starting obsurve OTLP receiver...\n');
 
-  const storage = new Storage('./obsurve.db');
+  const storage = new Storage();
   const receiver = new OTLPReceiver(storage, 4318);
 
   await receiver.start();
