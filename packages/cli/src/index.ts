@@ -6,6 +6,7 @@ import { incidentCommand } from './commands/incident';
 import { agentCommand } from './commands/agent';
 import { firewallCommand } from './commands/firewall';
 import { uiCommand } from './commands/ui';
+import { serveCommand } from './commands/serve';
 
 const program = new Command();
 
@@ -18,6 +19,11 @@ program
   .command('demo')
   .description('Run synthetic demo scenario')
   .action(demoCommand);
+
+program
+  .command('serve')
+  .description('Start OTLP receiver server')
+  .action(serveCommand);
 
 program
   .command('ui')

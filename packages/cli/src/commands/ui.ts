@@ -1,15 +1,12 @@
 import { Command } from 'commander';
 import { spawn } from 'child_process';
-import { resolve, dirname } from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+import { resolve } from 'path';
 
 export async function uiCommand() {
   console.log('🚀 Starting obsurve UI dashboard...\n');
 
-  const webDir = resolve(__dirname, '../../web');
+  // Assuming we're running from root or packages/cli/dist
+  const webDir = resolve(process.cwd(), 'packages/web');
 
   console.log('Building web assets...');
   const build = spawn('npm', ['run', 'build'], {
