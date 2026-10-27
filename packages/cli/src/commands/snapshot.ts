@@ -2,7 +2,7 @@ import { Storage } from '@obsurve/core';
 import chalk from 'chalk';
 
 export async function snapshotCommand(action: string, ...args: string[]) {
-  const storage = new Storage('./obsurve.db');
+  const storage = new Storage();
 
   switch (action) {
     case 'create':
@@ -34,7 +34,7 @@ export async function snapshotCommand(action: string, ...args: string[]) {
 }
 
 export async function logCommand() {
-  const storage = new Storage('./obsurve.db');
+  const storage = new Storage();
 
   console.log(chalk.cyan('📜 Production Timeline\n'));
   const snapshots = storage.listSnapshots(20);
@@ -52,7 +52,7 @@ export async function logCommand() {
 }
 
 export async function policyCommand(action: string, ...args: string[]) {
-  const storage = new Storage('./obsurve.db');
+  const storage = new Storage();
 
   switch (action) {
     case 'list':

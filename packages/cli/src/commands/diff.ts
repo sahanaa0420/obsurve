@@ -3,7 +3,7 @@ import { Storage, DiffEngine } from '@obsurve/core';
 import Table from 'cli-table3';
 
 export async function diffCommand(snapshotA: string, snapshotB: string) {
-  const storage = new Storage('.obsurve/data.db');
+  const storage = new Storage();
 
   const snapA = storage.getSnapshot(snapshotA);
   const snapB = storage.getSnapshot(snapshotB);

@@ -3,7 +3,7 @@ import { Storage, LoopDetector } from '@obsurve/core';
 import Table from 'cli-table3';
 
 export async function agentCommand(action: string, traceId: string) {
-  const storage = new Storage('.obsurve/data.db');
+  const storage = new Storage();
 
   if (action === 'analyze') {
     const trace = storage.getAgentTrace(traceId);

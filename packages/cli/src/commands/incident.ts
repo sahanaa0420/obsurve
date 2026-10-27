@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { Storage, IncidentGenome, HypothesisTournament } from '@obsurve/core';
 
 export async function incidentCommand(action: string, id: string) {
-  const storage = new Storage('.obsurve/data.db');
+  const storage = new Storage();
 
   if (action === 'analyze') {
     const incident = storage.getIncident(id);

@@ -8,10 +8,15 @@ import {
   Policy,
 } from './types';
 
+import { getDbPath, ensureDbDir } from './db';
 export class Storage {
   private db: Database.Database;
 
-  constructor(path: string = ':memory:') {
+  constructor(path?: string) {
+    if (!path) {
+      ensureDbDir();
+      path = getDbPath();
+    }
     this.db = new Database(path);
     this.initSchema();
   }
