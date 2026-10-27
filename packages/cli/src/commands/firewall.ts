@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { CardinalityFirewall, Storage } from '@obsurve/core';
+import { Storage } from '@obsurve/core';
 import Table from 'cli-table3';
 
 export async function firewallCommand(action: string) {
@@ -7,30 +7,17 @@ export async function firewallCommand(action: string) {
     console.log(chalk.bold.cyan('\n🛡️  Cardinality Firewall Analysis\n'));
 
     const storage = new Storage();
-    const firewall = new CardinalityFirewall();
 
-    // Fetch stored metrics from the database
-    const signals = storage.getSignals('metric', 1000);
-    
-    const metricsData = signals.map(signal => {
-      const data = signal.data as any;
-      return {
-        name: data.name || 'unknown',
-        attributes: data.attributes || {},
-        value: data.value || 0,
-        timestamp: signal.timestamp,
-      };
-    }).filter(m => m.name !== 'unknown');
-    
-    if (metricsData.length === 0) {
+    // Same analysis the /api/firewall/* endpoints serve: ingested metric data points and log records
+    const report = storage.getCardinalityReport();
+
+    if (report.metrics.length === 0) {
       console.log(chalk.yellow('⚠️  No metrics found in database. Run `loop serve` and send some OTLP metrics first.\n'));
       storage.close();
       return;
     }
 
-    console.log(chalk.gray(`Analyzing ${metricsData.length} stored metrics...\n`));
-
-    const report = firewall.analyze(metricsData);
+    console.log(chalk.gray(`Analyzing ${report.metrics.length} stored metric(s)...\n`));
 
     console.log(chalk.bold('Metric Cardinality Summary:\n'));
 

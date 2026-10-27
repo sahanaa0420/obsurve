@@ -148,4 +148,39 @@ describe('LoopDetector', () => {
     // But we need to make sure they're not counted multiple times
     expect(trace.metrics.wastedTokens).toBe(4000); // 4 wasted spans * 1000 tokens each
   });
+
+  it('does not report a retry loop for spans already in a retrieval loop', () => {
+    const spans: AgentSpan[] = [];
+    for (let i = 0; i < 4; i++) {
+      spans.push({
+        spanId: `r-${i}`,
+        name: 'retrieval',
+        type: 'retrieval',
+        startTime: 1000 + i * 1000,
+        endTime: 1500 + i * 1000,
+        attributes: { query: 'same' },
+        tokens: 100,
+      });
+    }
+    const trace: AgentTrace = {
+      traceId: 't', agentId: 'a', goal: 'g', plan: [], model: 'gpt-4', spans, loops: [],
+      metrics: { totalTokens: 0, totalCost: 0, wastedTokens: 0, wastedCost: 0, duration: 0 },
+    };
+    expect(detector.detect(trace).map(l => l.type)).toEqual(['retrieval']);
+  });
+
+  it('still reports a retry loop for repeated spans that are not a tool/retrieval loop', () => {
+    const spans: AgentSpan[] = [];
+    for (let i = 0; i < 3; i++) {
+      spans.push({
+        spanId: `a-${i}`, name: 'invoke_agent flaky', type: 'invoke_agent',
+        startTime: 1000 + i * 1000, endTime: 1500 + i * 1000, attributes: {}, tokens: 10,
+      });
+    }
+    const trace: AgentTrace = {
+      traceId: 't', agentId: 'a', goal: 'g', plan: [], model: 'gpt-4', spans, loops: [],
+      metrics: { totalTokens: 0, totalCost: 0, wastedTokens: 0, wastedCost: 0, duration: 0 },
+    };
+    expect(detector.detect(trace).map(l => l.type)).toEqual(['retry']);
+  });
 });

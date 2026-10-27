@@ -9,6 +9,7 @@ import {
 } from './types';
 
 import { getDbPath, ensureDbDir } from './db';
+import { CardinalityFirewall, MetricData } from './firewall';
 export class Storage {
   private db: Database.Database;
 
@@ -172,7 +173,7 @@ export class Storage {
 
   saveAgentTrace(trace: AgentTrace): void {
     const stmt = this.db.prepare(`
-      INSERT INTO agent_traces (trace_id, agent_id, goal, model, timestamp, data)
+      INSERT OR REPLACE INTO agent_traces (trace_id, agent_id, goal, model, timestamp, data)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
@@ -201,14 +202,40 @@ export class Storage {
     return rows.map(row => JSON.parse(row.data));
   }
 
-  getCardinalityWarnings(): any[] {
-    // For now, return empty - will be populated from cardinality analysis
-    return [];
+  /**
+   * Cardinality/PII analysis over ingested metric data points and log records.
+   * Shared by `loop firewall:analyze` and the /api/firewall/* endpoints.
+   */
+  getCardinalityReport(limit: number = 10000): CardinalityReport {
+    const points: MetricData[] = [];
+    for (const signal of this.getSignals('metric', limit)) {
+      const d = signal.data || {};
+      if (!d.name) continue;
+      points.push({
+        name: d.name,
+        attributes: stringifyAttributes(d.attributes),
+        value: typeof d.value === 'number' ? d.value : 0,
+        timestamp: signal.timestamp,
+      });
+    }
+    for (const signal of this.getSignals('log', limit)) {
+      const d = signal.data || {};
+      points.push({
+        name: `log:${d.resource?.['service.name'] ?? 'unknown'}`,
+        attributes: stringifyAttributes(d.attributes),
+        value: 1,
+        timestamp: signal.timestamp,
+      });
+    }
+    return new CardinalityFirewall().analyze(points);
   }
 
-  getMetricCardinality(): any[] {
-    // For now, return empty - will be populated from cardinality analysis
-    return [];
+  getCardinalityWarnings(): CardinalityReport['warnings'] {
+    return this.getCardinalityReport().warnings;
+  }
+
+  getMetricCardinality(): CardinalityReport['metrics'] {
+    return this.getCardinalityReport().metrics;
   }
 
   saveCardinalityReport(report: CardinalityReport): void {
@@ -236,7 +263,7 @@ export class Storage {
 
   saveSignal(signal: any): void {
     const stmt = this.db.prepare(`
-      INSERT INTO signals (id, timestamp, type, source, data)
+      INSERT OR REPLACE INTO signals (id, timestamp, type, source, data)
       VALUES (?, ?, ?, ?, ?)
     `);
     stmt.run(signal.id, signal.timestamp, signal.type, signal.source, JSON.stringify(signal));
@@ -267,4 +294,12 @@ export class Storage {
   close(): void {
     this.db.close();
   }
+}
+
+function stringifyAttributes(attrs: Record<string, unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(attrs || {})) {
+    out[key] = typeof value === 'string' ? value : JSON.stringify(value);
+  }
+  return out;
 }

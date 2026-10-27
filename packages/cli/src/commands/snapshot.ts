@@ -1,39 +1,19 @@
-import { Storage } from '@obsurve/core';
+import { Storage, createSnapshotFromSignals, parsePolicy } from '@obsurve/core';
 import chalk from 'chalk';
 
 export async function snapshotCommand(action: string, ...args: string[]) {
   const storage = new Storage();
 
   switch (action) {
-    case 'create':
-      console.log(chalk.cyan('📸 Creating production snapshot...\n'));
-      const snapshotId = 'snap-' + Date.now();
-      const snapshot = {
-        id: snapshotId,
-        commitHash: 'current',
-        timestamp: Date.now(),
-        deployment: {
-          version: 'current',
-          commit: 'current',
-          environment: 'production',
-        },
-        dependencies: [],
-        models: [],
-        featureFlags: [],
-        metrics: {
-          latency: { p50: 100, p95: 200, p99: 300 },
-          errorRate: 0.01,
-          throughput: 1000,
-          availability: 0.999,
-        },
-        resources: {
-          cpu: 0.5,
-          memory: 0.6,
-        },
-      };
+    case 'create': {
+      console.log(chalk.cyan('📸 Creating production snapshot from stored signals...\n'));
+      const snapshot = createSnapshotFromSignals(storage);
       storage.saveSnapshot(snapshot);
-      console.log(chalk.green('✓ Snapshot created: ' + snapshotId));
+      console.log(chalk.green('✓ Snapshot created: ' + snapshot.id));
+      console.log(chalk.gray(`  Latency p50/p95/p99: ${snapshot.metrics.latency.p50}/${snapshot.metrics.latency.p95}/${snapshot.metrics.latency.p99}ms`));
+      console.log(chalk.gray(`  Error rate: ${snapshot.metrics.errorRate}  Throughput: ${snapshot.metrics.throughput}/s`));
       break;
+    }
 
     case 'list':
       console.log(chalk.cyan('📋 Production Snapshots\n'));
@@ -51,7 +31,9 @@ export async function snapshotCommand(action: string, ...args: string[]) {
       break;
 
     default:
-      console.log('Usage: loop snapshot <create|list>');
+      console.error(chalk.red(`Unknown snapshot action "${action}". Usage: loop snapshot <create|list>`));
+      storage.close();
+      process.exit(1);
   }
 
   storage.close();
@@ -75,11 +57,11 @@ export async function logCommand() {
   storage.close();
 }
 
-export async function policyCommand(action: string, ...args: string[]) {
+export async function policyCommand(action: string, args: string[] = []) {
   const storage = new Storage();
 
   switch (action) {
-    case 'list':
+    case 'list': {
       console.log(chalk.cyan('🛡️  Firewall Policies\n'));
       const policies = storage.listPolicies();
       if (policies.length === 0) {
@@ -94,43 +76,43 @@ export async function policyCommand(action: string, ...args: string[]) {
         });
       }
       break;
+    }
 
-    case 'add':
+    case 'add': {
       const policyFile = args[0];
       if (!policyFile) {
         console.error(chalk.red('Error: Policy file path is required.'));
-        console.log(chalk.gray('Usage: loop firewall:policy add <policy-file.json>'));
+        console.error(chalk.gray('Usage: loop firewall:policy add <policy-file.json>'));
+        storage.close();
         process.exit(1);
       }
 
       try {
         const fs = await import('fs/promises');
-        const policyData = JSON.parse(await fs.readFile(policyFile, 'utf-8'));
-        
-        const newPolicy = {
-          id: `policy-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-          name: policyData.name || 'Unnamed Policy',
-          enabled: policyData.enabled !== false,
-          condition: policyData.condition,
-          action: policyData.action,
-          createdAt: Date.now()
-        };
-
-        // Store policy using core storage method
-        const policies = storage.listPolicies();
-        policies.push(newPolicy);
-        // Note: Storage should have a method to save policies
+        const raw = await fs.readFile(policyFile, 'utf-8');
+        let doc: unknown;
+        try {
+          doc = JSON.parse(raw);
+        } catch (e: any) {
+          throw new Error(`invalid JSON in ${policyFile}: ${e.message}`);
+        }
+        const policy = parsePolicy(doc);
+        storage.savePolicy(policy);
         console.log(chalk.green('✅ Policy added successfully:'));
-        console.log(chalk.white(`  Name: ${newPolicy.name}`));
-        console.log(chalk.gray(`  ID: ${newPolicy.id}`));
+        console.log(chalk.white(`  Name: ${policy.name}`));
+        console.log(chalk.gray(`  ID: ${policy.id}`));
       } catch (error: any) {
         console.error(chalk.red(`Error: Failed to add policy - ${error.message}`));
+        storage.close();
         process.exit(1);
       }
       break;
+    }
 
     default:
-      console.log('Usage: loop firewall:policy <list|add>');
+      console.error(chalk.red(`Unknown policy action "${action}". Usage: loop firewall:policy <list|add> [file]`));
+      storage.close();
+      process.exit(1);
   }
 
   storage.close();

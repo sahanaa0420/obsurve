@@ -9,3 +9,7 @@ export * from './plugin';
 export * from './otlp-receiver';
 export * from './migrations';
 export * from './db';
+export * from './otlp-proto';
+export * from './snapshot';
+export * from './api';
+export * from './policy';

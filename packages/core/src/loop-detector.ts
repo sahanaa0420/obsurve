@@ -7,7 +7,10 @@ export class LoopDetector {
 
     loops.push(...this.detectToolCallLoops(trace));
     loops.push(...this.detectRetrievalLoops(trace));
-    loops.push(...this.detectRetryLoops(trace));
+
+    // Spans already reported as a tool-call/retrieval loop are not also a "retry loop".
+    const covered = new Set(loops.flatMap(l => l.spans));
+    loops.push(...this.detectRetryLoops(trace, covered));
     loops.push(...this.detectContextExplosion(trace));
 
     return loops;
@@ -73,9 +76,9 @@ export class LoopDetector {
     return loops;
   }
 
-  private detectRetryLoops(trace: AgentTrace): Loop[] {
+  private detectRetryLoops(trace: AgentTrace, covered: Set<string> = new Set()): Loop[] {
     const loops: Loop[] = [];
-    const spans = trace.spans;
+    const spans = trace.spans.filter(s => !covered.has(s.spanId));
 
     for (let i = 0; i < spans.length - 1; i++) {
       const sequence: AgentSpan[] = [spans[i]];

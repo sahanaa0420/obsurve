@@ -1,3 +1,5 @@
+> **Note:** this document describes the design vision. Some commands shown here (e.g. `loop init`, `loop hypothesis run`) are not implemented yet; see the README for the commands that exist today.
+
 # obsurve Examples
 
 This document shows real example outputs from obsurve commands.

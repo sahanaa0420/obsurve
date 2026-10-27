@@ -46,6 +46,7 @@ RUN npm ci --production
 
 # Copy built artifacts
 COPY --from=builder /app/packages/core/dist ./packages/core/dist
+COPY --from=builder /app/packages/core/proto ./packages/core/proto
 COPY --from=builder /app/packages/cli/dist ./packages/cli/dist
 COPY --from=builder /app/packages/demo/dist ./packages/demo/dist
 COPY --from=builder /app/packages/web/dist ./packages/web/dist

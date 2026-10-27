@@ -23,12 +23,16 @@ program
 
 program
   .command('serve')
-  .description('Start OTLP receiver server')
+  .description('Start OTLP receiver and API server')
+  .option('--otlp-port <port>', 'OTLP/HTTP receiver port (default 4318, env OBSURVE_OTLP_PORT)')
+  .option('--api-port <port>', 'API server port (default 8080, env OBSURVE_API_PORT)')
   .action(serveCommand);
 
 program
   .command('ui')
-  .description('Start web UI dashboard')
+  .description('Serve the built web UI dashboard (proxies /api to `loop serve`)')
+  .option('--port <port>', 'UI port (default 4173, env OBSURVE_UI_PORT)')
+  .option('--api-url <url>', 'API server to proxy /api to (default http://localhost:8080, env OBSURVE_API_URL)')
   .action(uiCommand);
 
 program

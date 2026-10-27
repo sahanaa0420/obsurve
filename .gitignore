@@ -9,3 +9,6 @@ dist/
 coverage/
 .turbo/
 *.tsbuildinfo
+.claude-flow/
+.swarm/
+.obsurve-test/

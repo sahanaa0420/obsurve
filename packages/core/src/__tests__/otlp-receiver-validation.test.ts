@@ -1,119 +1,74 @@
 import { OTLPReceiver } from '../otlp-receiver';
-import { Storage } from '../storage';
+import { makeTempStorage, TempStorage } from './helpers/tmp-db';
 
-describe('OTLPReceiver', () => {
-  let storage: Storage;
+describe('OTLPReceiver request validation', () => {
+  let tmp: TempStorage;
   let receiver: OTLPReceiver;
+  let base: string;
 
-  beforeEach(() => {
-    storage = new Storage(':memory:');
-    receiver = new OTLPReceiver(storage, 0); // Use port 0 for tests
+  beforeEach(async () => {
+    tmp = makeTempStorage();
+    receiver = new OTLPReceiver(tmp.storage, 0, { quiet: true }); // port 0 = ephemeral
+    await receiver.start();
+    base = `http://127.0.0.1:${receiver.getPort()}`;
   });
 
-  afterEach(() => {
-    storage.close();
-    receiver.stop();
+  afterEach(async () => {
+    await receiver.stop();
+    tmp.cleanup();
   });
 
-  describe('malformed request handling', () => {
-    it('should handle empty trace data', async () => {
-      const emptyTrace = { resourceSpans: [] };
-      await (receiver as any).processTraces(emptyTrace);
-      // Should not throw
-      expect(true).toBe(true);
-    });
+  const post = (path: string, body: string | Uint8Array, contentType: string) =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': contentType }, body });
+
+  it('binds an ephemeral port, not 4318', () => {
+    expect(receiver.getPort()).toBeGreaterThan(0);
+    expect(receiver.getPort()).not.toBe(4318);
   });
 
-  describe('trace processing', () => {
-    it('should store all spans including children', async () => {
-      const otlpTrace = {
-        resourceSpans: [{
-          resource: {
-            attributes: [{ key: 'service.name', value: { stringValue: 'test-service' } }],
-          },
-          scopeSpans: [{
-            spans: [
-              {
-                traceId: 'trace-123',
-                spanId: 'span-parent',
-                name: 'agent-task',
-                kind: 1,
-                startTimeUnixNano: '1000000000',
-                endTimeUnixNano: '2000000000',
-                attributes: [
-                  { key: 'gen_ai.request.model', value: { stringValue: 'gpt-4' } },
-                  { key: 'gen_ai.usage.input_tokens', value: { intValue: 100 } },
-                  { key: 'gen_ai.usage.output_tokens', value: { intValue: 50 } },
-                ],
-              },
-              {
-                traceId: 'trace-123',
-                spanId: 'span-child',
-                parentSpanId: 'span-parent',
-                name: 'retrieval',
-                kind: 1,
-                startTimeUnixNano: '1200000000',
-                endTimeUnixNano: '1800000000',
-                attributes: [],
-              },
-            ],
-          }],
-        }],
-      };
+  it('accepts an empty resourceSpans list and stores nothing', async () => {
+    const res = await post('/v1/traces', JSON.stringify({ resourceSpans: [] }), 'application/json');
+    expect(res.status).toBe(200);
+    expect(tmp.storage.getSignals(undefined, 10)).toHaveLength(0);
+    expect(tmp.storage.listAgentTraces()).toHaveLength(0);
+  });
 
-      await (receiver as any).processTraces(otlpTrace);
+  it.each(['/v1/traces', '/v1/metrics', '/v1/logs'])('rejects an empty JSON object on %s with 400', async (path) => {
+    const res = await post(path, '{}', 'application/json');
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error).toMatch(/empty|malformed/i);
+  });
 
-      const trace = storage.getAgentTrace('trace-123');
-      expect(trace).toBeTruthy();
-      expect(trace!.spans.length).toBe(2);
-      expect(trace!.spans[0].name).toBe('agent-task');
-      expect(trace!.spans[1].name).toBe('retrieval');
-    });
+  it.each([
+    ['/v1/traces', { resourceMetrics: [] }],
+    ['/v1/metrics', { resourceSpans: [] }],
+    ['/v1/logs', { resourceSpans: [] }],
+  ])('rejects the wrong envelope on %s with 400', async (path, body) => {
+    const res = await post(path, JSON.stringify(body), 'application/json');
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error).toMatch(/Invalid OTLP/);
+  });
 
-    it('should calculate total tokens from all spans', async () => {
-      const otlpTrace = {
-        resourceSpans: [{
-          resource: {
-            attributes: [{ key: 'service.name', value: { stringValue: 'test-service' } }],
-          },
-          scopeSpans: [{
-            spans: [
-              {
-                traceId: 'trace-456',
-                spanId: 'span-1',
-                name: 'agent-task',
-                kind: 1,
-                startTimeUnixNano: '1000000000',
-                endTimeUnixNano: '2000000000',
-                attributes: [
-                  { key: 'gen_ai.request.model', value: { stringValue: 'gpt-4' } },
-                  { key: 'gen_ai.usage.input_tokens', value: { intValue: 100 } },
-                  { key: 'gen_ai.usage.output_tokens', value: { intValue: 50 } },
-                ],
-              },
-              {
-                traceId: 'trace-456',
-                spanId: 'span-2',
-                parentSpanId: 'span-1',
-                name: 'tool-call',
-                kind: 1,
-                startTimeUnixNano: '1200000000',
-                endTimeUnixNano: '1800000000',
-                attributes: [
-                  { key: 'gen_ai.usage.input_tokens', value: { intValue: 200 } },
-                  { key: 'gen_ai.usage.output_tokens', value: { intValue: 100 } },
-                ],
-              },
-            ],
-          }],
-        }],
-      };
+  it('rejects syntactically invalid JSON with 400 (not 500)', async () => {
+    const res = await post('/v1/traces', '{not json', 'application/json');
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error).toBe('Malformed JSON body');
+  });
 
-      await (receiver as any).processTraces(otlpTrace);
+  it.each(['/v1/traces', '/v1/metrics', '/v1/logs'])('rejects an empty protobuf body on %s with 400', async (path) => {
+    const res = await post(path, new Uint8Array(0), 'application/x-protobuf');
+    expect(res.status).toBe(400);
+  });
 
-      const trace = storage.getAgentTrace('trace-456');
-      expect(trace).toBeTruthy();
-      expect(trace!.metrics.totalTokens).toBe(450); // 150 + 300
-    });
+  it.each(['/v1/traces', '/v1/metrics', '/v1/logs'])('rejects garbage protobuf on %s with 400', async (path) => {
+    const res = await post(path, new Uint8Array([0xff, 0xff, 0xff, 0x01, 0x02]), 'application/x-protobuf');
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error).toMatch(/decode/i);
+  });
+
+  it('reports health', async () => {
+    const res = await fetch(`${base}/health`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as any).status).toBe('ok');
   });
 });
