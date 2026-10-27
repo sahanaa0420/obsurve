@@ -5,6 +5,7 @@ import { diffCommand } from './commands/diff';
 import { incidentCommand } from './commands/incident';
 import { agentCommand } from './commands/agent';
 import { firewallCommand } from './commands/firewall';
+import { uiCommand } from './commands/ui';
 
 const program = new Command();
 
@@ -17,6 +18,11 @@ program
   .command('demo')
   .description('Run synthetic demo scenario')
   .action(demoCommand);
+
+program
+  .command('ui')
+  .description('Start web UI dashboard')
+  .action(uiCommand);
 
 program
   .command('diff <snapshot-a> <snapshot-b>')
