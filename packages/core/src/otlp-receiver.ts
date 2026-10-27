@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import { Storage } from './storage';
 import { Signal, AgentTrace, AgentSpan, ProductionSnapshot } from './types';
+import * as protobuf from 'protobufjs';
 
 export interface OTLPTrace {
   resourceSpans: Array<{
@@ -65,7 +66,11 @@ export class OTLPReceiver {
     this.storage = storage;
     this.port = port;
     this.app = express();
+    
+    // Add raw body parser for protobuf
+    this.app.use(express.raw({ type: 'application/x-protobuf', limit: '50mb' }));
     this.app.use(express.json({ limit: '50mb' }));
+    
     this.setupRoutes();
   }
 
@@ -79,23 +84,31 @@ export class OTLPReceiver {
     this.app.post('/v1/traces', async (req: Request, res: Response) => {
       try {
         const contentType = req.get('content-type') || '';
-
-        // Check for protobuf content type first
-        if (contentType.includes('application/x-protobuf')) {
-          return res.status(415).json({ error: 'Protobuf not yet implemented' });
-        }
-
-        // Check if body is empty
-        if (!req.body || (typeof req.body === 'object' && Object.keys(req.body).length === 0)) {
-          return res.status(400).json({ error: 'Empty or malformed request body' });
-        }
-
         let otlpTrace: OTLPTrace;
 
-        // Handle JSON
-        otlpTrace = req.body as OTLPTrace;
-        if (!otlpTrace.resourceSpans) {
-          return res.status(400).json({ error: 'Invalid OTLP trace format' });
+        // Handle protobuf
+        if (contentType.includes('application/x-protobuf')) {
+          if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+            return res.status(400).json({ error: 'Empty or invalid protobuf body' });
+          }
+
+          try {
+            otlpTrace = await this.decodeProtobufTraces(req.body);
+          } catch (error) {
+            console.error('Error decoding protobuf traces:', error);
+            return res.status(400).json({ error: 'Failed to decode protobuf data' });
+          }
+        } else {
+          // Check if body is empty
+          if (!req.body || (typeof req.body === 'object' && Object.keys(req.body).length === 0)) {
+            return res.status(400).json({ error: 'Empty or malformed request body' });
+          }
+
+          // Handle JSON
+          otlpTrace = req.body as OTLPTrace;
+          if (!otlpTrace.resourceSpans) {
+            return res.status(400).json({ error: 'Invalid OTLP trace format' });
+          }
         }
 
         await this.processTraces(otlpTrace);
@@ -344,6 +357,131 @@ export class OTLPReceiver {
       result[attr.key] = value;
     }
     return result;
+  }
+
+  private async decodeProtobufTraces(buffer: Buffer): Promise<OTLPTrace> {
+    // Define the protobuf message structure
+    const root = protobuf.Root.fromJSON({
+      nested: {
+        opentelemetry: {
+          nested: {
+            proto: {
+              nested: {
+                trace: {
+                  nested: {
+                    v1: {
+                      nested: {
+                        ExportTraceServiceRequest: {
+                          fields: {
+                            resourceSpans: {
+                              rule: 'repeated',
+                              type: 'ResourceSpans',
+                              id: 1
+                            }
+                          }
+                        },
+                        ResourceSpans: {
+                          fields: {
+                            resource: { type: 'Resource', id: 1 },
+                            scopeSpans: { rule: 'repeated', type: 'ScopeSpans', id: 2 }
+                          }
+                        },
+                        ScopeSpans: {
+                          fields: {
+                            spans: { rule: 'repeated', type: 'Span', id: 2 }
+                          }
+                        },
+                        Span: {
+                          fields: {
+                            traceId: { type: 'bytes', id: 1 },
+                            spanId: { type: 'bytes', id: 2 },
+                            parentSpanId: { type: 'bytes', id: 3 },
+                            name: { type: 'string', id: 4 },
+                            kind: { type: 'int32', id: 5 },
+                            startTimeUnixNano: { type: 'fixed64', id: 6 },
+                            endTimeUnixNano: { type: 'fixed64', id: 7 },
+                            attributes: { rule: 'repeated', type: 'KeyValue', id: 8 }
+                          }
+                        },
+                        Resource: {
+                          fields: {
+                            attributes: { rule: 'repeated', type: 'KeyValue', id: 1 }
+                          }
+                        },
+                        KeyValue: {
+                          fields: {
+                            key: { type: 'string', id: 1 },
+                            value: { type: 'AnyValue', id: 2 }
+                          }
+                        },
+                        AnyValue: {
+                          oneofs: {
+                            value: {
+                              oneof: ['stringValue', 'intValue', 'doubleValue']
+                            }
+                          },
+                          fields: {
+                            stringValue: { type: 'string', id: 1 },
+                            intValue: { type: 'int64', id: 3 },
+                            doubleValue: { type: 'double', id: 4 }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const TraceServiceRequest = root.lookupType('opentelemetry.proto.trace.v1.ExportTraceServiceRequest');
+    const decoded = TraceServiceRequest.decode(buffer);
+    const object = TraceServiceRequest.toObject(decoded, {
+      longs: String,
+      bytes: String,
+      defaults: true,
+      arrays: true,
+      objects: true
+    });
+
+    // Transform to our OTLPTrace format
+    return {
+      resourceSpans: object.resourceSpans.map((rs: any) => ({
+        resource: {
+          attributes: rs.resource?.attributes || []
+        },
+        scopeSpans: rs.scopeSpans.map((ss: any) => ({
+          spans: ss.spans.map((span: any) => ({
+            traceId: this.bytesToHex(span.traceId),
+            spanId: this.bytesToHex(span.spanId),
+            parentSpanId: span.parentSpanId ? this.bytesToHex(span.parentSpanId) : undefined,
+            name: span.name,
+            kind: span.kind,
+            startTimeUnixNano: span.startTimeUnixNano.toString(),
+            endTimeUnixNano: span.endTimeUnixNano.toString(),
+            attributes: span.attributes || []
+          }))
+        }))
+      }))
+    };
+  }
+
+  private bytesToHex(bytes: any): string {
+    if (!bytes) return '';
+    if (typeof bytes === 'string') {
+      // Already a string, might be base64 or hex
+      return Buffer.from(bytes, 'base64').toString('hex');
+    }
+    if (Buffer.isBuffer(bytes)) {
+      return bytes.toString('hex');
+    }
+    if (Array.isArray(bytes) || bytes instanceof Uint8Array) {
+      return Buffer.from(bytes).toString('hex');
+    }
+    return '';
   }
 
   start(): Promise<void> {

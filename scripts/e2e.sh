@@ -166,28 +166,98 @@ fi
 echo "✓ Malformed body returns 400"
 echo
 
-# 14. Test protobuf content type handling
-echo "14. Testing protobuf content type..."
-STATUS=$(curl -s -w "%{http_code}" -o /dev/null -X POST http://localhost:4318/v1/traces \
-  -H "Content-Type: application/x-protobuf" -d 'fake-protobuf-data')
-if [ "$STATUS" != "415" ]; then
-  echo "FAIL: Expected 415 for protobuf, got $STATUS"
-  kill $SERVE_PID
-  exit 1
-fi
-echo "✓ Protobuf returns 415 (not yet implemented)"
-echo
+# 14. Test protobuf decoding with real binary data
+echo "14. Testing protobuf decoding..."
+# Create a simple protobuf message using node and protobufjs
+node -e "
+const protobuf = require('protobufjs');
+const root = protobuf.Root.fromJSON({
+  nested: {
+    opentelemetry: {
+      nested: {
+        proto: {
+          nested: {
+            trace: {
+              nested: {
+                v1: {
+                  nested: {
+                    ExportTraceServiceRequest: {
+                      fields: { resourceSpans: { rule: 'repeated', type: 'ResourceSpans', id: 1 } }
+                    },
+                    ResourceSpans: {
+                      fields: {
+                        resource: { type: 'Resource', id: 1 },
+                        scopeSpans: { rule: 'repeated', type: 'ScopeSpans', id: 2 }
+                      }
+                    },
+                    ScopeSpans: {
+                      fields: { spans: { rule: 'repeated', type: 'Span', id: 2 } }
+                    },
+                    Span: {
+                      fields: {
+                        traceId: { type: 'bytes', id: 1 },
+                        spanId: { type: 'bytes', id: 2 },
+                        name: { type: 'string', id: 4 },
+                        kind: { type: 'int32', id: 5 },
+                        startTimeUnixNano: { type: 'fixed64', id: 6 },
+                        endTimeUnixNano: { type: 'fixed64', id: 7 },
+                        attributes: { rule: 'repeated', type: 'KeyValue', id: 8 }
+                      }
+                    },
+                    Resource: {
+                      fields: { attributes: { rule: 'repeated', type: 'KeyValue', id: 1 } }
+                    },
+                    KeyValue: {
+                      fields: {
+                        key: { type: 'string', id: 1 },
+                        value: { type: 'AnyValue', id: 2 }
+                      }
+                    },
+                    AnyValue: {
+                      oneofs: { value: { oneof: ['stringValue'] } },
+                      fields: { stringValue: { type: 'string', id: 1 } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
+const TraceServiceRequest = root.lookupType('opentelemetry.proto.trace.v1.ExportTraceServiceRequest');
+const message = {
+  resourceSpans: [{
+    resource: { attributes: [{ key: 'service.name', value: { stringValue: 'proto-test' } }] },
+    scopeSpans: [{
+      spans: [{
+        traceId: Buffer.from('aabbccddeeff00112233445566778899', 'hex'),
+        spanId: Buffer.from('1122334455667788', 'hex'),
+        name: 'protobuf-test-span',
+        kind: 1,
+        startTimeUnixNano: 1000000000,
+        endTimeUnixNano: 2000000000,
+        attributes: [{ key: 'test.attr', value: { stringValue: 'proto-value' } }]
+      }]
+    }]
+  }]
+};
+const buffer = TraceServiceRequest.encode(message).finish();
+require('fs').writeFileSync('/tmp/test-trace.pb', buffer);
+" || { echo "FAIL: Failed to create protobuf test data"; kill $SERVE_PID; exit 1; }
 
-# 14. Test protobuf content type handling
-echo "14. Testing protobuf content type..."
+# Send protobuf data
 STATUS=$(curl -s -w "%{http_code}" -o /dev/null -X POST http://localhost:4318/v1/traces \
-  -H "Content-Type: application/x-protobuf" -d 'fake-protobuf-data')
-if [ "$STATUS" != "415" ]; then
-  echo "FAIL: Expected 415 for protobuf, got $STATUS"
+  -H "Content-Type: application/x-protobuf" \
+  --data-binary @/tmp/test-trace.pb)
+if [ "$STATUS" != "200" ]; then
+  echo "FAIL: Expected 200 for protobuf, got $STATUS"
   kill $SERVE_PID
   exit 1
 fi
-echo "✓ Protobuf returns 415 (not yet implemented)"
+echo "✓ Protobuf decoded and ingested successfully"
 echo
 
 # 15. Stop server
