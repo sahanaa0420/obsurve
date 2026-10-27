@@ -10,8 +10,8 @@ describe('OTLPReceiver', () => {
     receiver = new OTLPReceiver(storage, 14318); // Use different port for tests
   });
 
-  afterEach(() => {
-    receiver.stop();
+  afterEach(async () => {
+    await receiver.stop();
     storage.close();
   });
 
@@ -206,6 +206,153 @@ describe('OTLPReceiver', () => {
     it('should infer tool execution span type', () => {
       const type = (receiver as any).inferSpanType('execute tool', {});
       expect(type).toBe('execute_tool');
+    });
+    
+    it('should not match "research" as retrieval (substring bug fix)', () => {
+      const type = (receiver as any).inferSpanType('research topic', {});
+      expect(type).not.toBe('retrieval');
+      expect(type).toBe('invoke_agent');
+    });
+  });
+  
+  describe('Signal Persistence', () => {
+    it('should persist trace signals to database', async () => {
+      const otlpTrace: OTLPTrace = {
+        resourceSpans: [
+          {
+            resource: {
+              attributes: [
+                { key: 'service.name', value: { stringValue: 'test-service' } },
+              ],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: 'trace-persist',
+                    spanId: 'span-persist',
+                    name: 'test-span',
+                    kind: 1,
+                    startTimeUnixNano: '1000000000',
+                    endTimeUnixNano: '2000000000',
+                    attributes: [],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      await (receiver as any).processTraces(otlpTrace);
+      
+      const signals = storage.getSignals('trace', 10);
+      expect(signals.length).toBeGreaterThan(0);
+      expect(signals[0].type).toBe('trace');
+    });
+    
+    it('should persist metric signals to database', async () => {
+      const otlpMetric: OTLPMetric = {
+        resourceMetrics: [
+          {
+            resource: {
+              attributes: [
+                { key: 'service.name', value: { stringValue: 'test-service' } },
+              ],
+            },
+            scopeMetrics: [
+              {
+                metrics: [
+                  {
+                    name: 'test.metric',
+                    gauge: {
+                      dataPoints: [
+                        {
+                          timeUnixNano: '1000000000',
+                          asDouble: 42.0,
+                          attributes: [],
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      await (receiver as any).processMetrics(otlpMetric);
+      
+      const signals = storage.getSignals('metric', 10);
+      expect(signals.length).toBeGreaterThan(0);
+      expect(signals[0].type).toBe('metric');
+    });
+    
+    it('should keep ALL spans including children', async () => {
+      const otlpTrace: OTLPTrace = {
+        resourceSpans: [
+          {
+            resource: {
+              attributes: [
+                { key: 'service.name', value: { stringValue: 'ai-agent' } },
+              ],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: 'trace-multi',
+                    spanId: 'span-root',
+                    name: 'root span',
+                    kind: 1,
+                    startTimeUnixNano: '1000000000',
+                    endTimeUnixNano: '2000000000',
+                    attributes: [
+                      { key: 'gen_ai.request.model', value: { stringValue: 'gpt-4' } },
+                      { key: 'gen_ai.usage.input_tokens', value: { intValue: 100 } },
+                      { key: 'gen_ai.usage.output_tokens', value: { intValue: 50 } },
+                    ],
+                  },
+                  {
+                    traceId: 'trace-multi',
+                    spanId: 'span-child1',
+                    parentSpanId: 'span-root',
+                    name: 'child span 1',
+                    kind: 1,
+                    startTimeUnixNano: '1100000000',
+                    endTimeUnixNano: '1500000000',
+                    attributes: [
+                      { key: 'gen_ai.usage.input_tokens', value: { intValue: 50 } },
+                      { key: 'gen_ai.usage.output_tokens', value: { intValue: 25 } },
+                    ],
+                  },
+                  {
+                    traceId: 'trace-multi',
+                    spanId: 'span-child2',
+                    parentSpanId: 'span-root',
+                    name: 'child span 2',
+                    kind: 1,
+                    startTimeUnixNano: '1600000000',
+                    endTimeUnixNano: '1900000000',
+                    attributes: [
+                      { key: 'gen_ai.usage.input_tokens', value: { intValue: 30 } },
+                      { key: 'gen_ai.usage.output_tokens', value: { intValue: 20 } },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      await (receiver as any).processTraces(otlpTrace);
+      
+      const trace = storage.getAgentTrace('trace-multi');
+      expect(trace).toBeDefined();
+      expect(trace?.spans.length).toBe(3); // All spans including children
+      expect(trace?.metrics.totalTokens).toBe(275); // 100+50+50+25+30+20
     });
   });
 });

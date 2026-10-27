@@ -59,6 +59,14 @@ export class Storage {
         data TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS signals (
+        id TEXT PRIMARY KEY,
+        timestamp INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        source TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS cardinality_reports (
         id TEXT PRIMARY KEY,
         timestamp INTEGER NOT NULL,
@@ -75,6 +83,8 @@ export class Storage {
       CREATE INDEX IF NOT EXISTS idx_incidents_timestamp ON incidents(timestamp);
       CREATE INDEX IF NOT EXISTS idx_incidents_fingerprint ON incidents(fingerprint);
       CREATE INDEX IF NOT EXISTS idx_agent_traces_timestamp ON agent_traces(timestamp);
+      CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON signals(timestamp);
+      CREATE INDEX IF NOT EXISTS idx_signals_type ON signals(type);
     `);
   }
 
@@ -202,6 +212,36 @@ export class Storage {
     const stmt = this.db.prepare('SELECT data FROM policies');
     const rows = stmt.all() as { data: string }[];
     return rows.map(row => JSON.parse(row.data));
+  }
+
+  saveSignal(signal: any): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO signals (id, timestamp, type, source, data)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    stmt.run(signal.id, signal.timestamp, signal.type, signal.source, JSON.stringify(signal));
+  }
+
+  getSignals(type?: string, limit: number = 1000): any[] {
+    let stmt;
+    if (type) {
+      stmt = this.db.prepare(`
+        SELECT data FROM signals
+        WHERE type = ?
+        ORDER BY timestamp DESC
+        LIMIT ?
+      `);
+      const rows = stmt.all(type, limit) as { data: string }[];
+      return rows.map(row => JSON.parse(row.data));
+    } else {
+      stmt = this.db.prepare(`
+        SELECT data FROM signals
+        ORDER BY timestamp DESC
+        LIMIT ?
+      `);
+      const rows = stmt.all(limit) as { data: string }[];
+      return rows.map(row => JSON.parse(row.data));
+    }
   }
 
   close(): void {

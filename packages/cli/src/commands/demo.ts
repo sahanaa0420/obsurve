@@ -6,7 +6,7 @@ import { DemoScenario } from '@obsurve/demo';
 export async function demoCommand() {
   console.log(chalk.bold.cyan('\n🎬 obsurve Demo: Checkout Latency Incident\n'));
 
-  const storage = new Storage(':memory:');
+  const storage = new Storage();
   const scenario = new DemoScenario(storage);
 
   const spinner = ora();

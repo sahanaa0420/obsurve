@@ -107,4 +107,45 @@ describe('LoopDetector', () => {
     expect(trace.metrics.totalTokens).toBe(800);
     expect(trace.metrics.duration).toBe(2000);
   });
+  
+  it('should not double-count wasted tokens (fix for validation issue #7)', () => {
+    // Create a trace with loops where the same span might be counted in multiple loop types
+    const spans: AgentSpan[] = [];
+    
+    // Add retrieval loop spans
+    for (let i = 0; i < 5; i++) {
+      spans.push({
+        spanId: `retrieval-${i}`,
+        name: 'Retrieve docs',
+        type: 'retrieval',
+        startTime: 1000 + i * 1000,
+        endTime: 1500 + i * 1000,
+        attributes: { query: 'same query' },
+        tokens: 1000,
+      });
+    }
+    
+    const trace: AgentTrace = {
+      traceId: 'trace-doublecount',
+      agentId: 'agent-test',
+      goal: 'Test double counting',
+      plan: [],
+      model: 'gpt-4',
+      spans,
+      metrics: { totalTokens: 0, totalCost: 0, wastedTokens: 0, wastedCost: 0, duration: 0 },
+      loops: [],
+    };
+    
+    detector.calculateMetrics(trace);
+    
+    // Total tokens should be 5 * 1000 = 5000
+    expect(trace.metrics.totalTokens).toBe(5000);
+    
+    // Wasted tokens should never exceed total tokens
+    expect(trace.metrics.wastedTokens).toBeLessThanOrEqual(trace.metrics.totalTokens);
+    
+    // With 5 identical retrievals, 4 are wasted (all except the first)
+    // But we need to make sure they're not counted multiple times
+    expect(trace.metrics.wastedTokens).toBe(4000); // 4 wasted spans * 1000 tokens each
+  });
 });

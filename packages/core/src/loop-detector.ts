@@ -155,7 +155,33 @@ export class LoopDetector {
     trace.loops = loops;
 
     trace.metrics.totalTokens = trace.spans.reduce((sum, s) => sum + (s.tokens || 0), 0);
-    trace.metrics.wastedTokens = loops.reduce((sum, l) => sum + l.wastedTokens, 0);
+    
+    // Track which spans have been counted to avoid double-counting across different loop types
+    const countedSpanIds = new Set<string>();
+    let totalWastedTokens = 0;
+    
+    // Each loop already has wastedTokens calculated (excluding the first span)
+    // We need to make sure spans aren't counted in multiple loops
+    for (const loop of loops) {
+      let loopWastedTokens = 0;
+      
+      // Skip first span in the loop (it's not wasted, only repetitions are)
+      for (let i = 1; i < loop.spans.length; i++) {
+        const spanId = loop.spans[i];
+        if (!countedSpanIds.has(spanId)) {
+          const span = trace.spans.find(s => s.spanId === spanId);
+          if (span) {
+            loopWastedTokens += span.tokens || 0;
+            countedSpanIds.add(spanId);
+          }
+        }
+      }
+      
+      totalWastedTokens += loopWastedTokens;
+    }
+    
+    // Wasted tokens cannot exceed total tokens
+    trace.metrics.wastedTokens = Math.min(totalWastedTokens, trace.metrics.totalTokens);
     trace.metrics.totalCost = trace.metrics.totalTokens * 0.00003;
     trace.metrics.wastedCost = trace.metrics.wastedTokens * 0.00003;
     trace.metrics.duration = Math.max(...trace.spans.map(s => s.endTime)) - Math.min(...trace.spans.map(s => s.startTime));

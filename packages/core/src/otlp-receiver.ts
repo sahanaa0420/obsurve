@@ -60,12 +60,14 @@ export class OTLPReceiver {
   private app: express.Application;
   private storage: Storage;
   private port: number;
+  private server: any;
 
   constructor(storage: Storage, port: number = 4318) {
     this.storage = storage;
     this.port = port;
     this.app = express();
     this.app.use(express.json({ limit: '50mb' }));
+    this.app.use(express.raw({ type: 'application/x-protobuf', limit: '50mb' }));
     this.setupRoutes();
   }
 
@@ -78,7 +80,21 @@ export class OTLPReceiver {
     // OTLP traces endpoint
     this.app.post('/v1/traces', async (req: Request, res: Response) => {
       try {
-        const otlpTrace = req.body as OTLPTrace;
+        let otlpTrace: OTLPTrace;
+        
+        // Handle both JSON and protobuf
+        if (req.is('application/x-protobuf')) {
+          // For now, return error since we need protobuf libraries
+          return res.status(415).json({ error: 'Protobuf support requires @opentelemetry/otlp-transformer' });
+        }
+        
+        otlpTrace = req.body as OTLPTrace;
+        
+        // Validate request body
+        if (!otlpTrace || !otlpTrace.resourceSpans || otlpTrace.resourceSpans.length === 0) {
+          return res.status(400).json({ error: 'Invalid or empty request body' });
+        }
+        
         await this.processTraces(otlpTrace);
         res.status(200).json({ success: true });
       } catch (error) {
@@ -90,7 +106,20 @@ export class OTLPReceiver {
     // OTLP metrics endpoint
     this.app.post('/v1/metrics', async (req: Request, res: Response) => {
       try {
-        const otlpMetric = req.body as OTLPMetric;
+        let otlpMetric: OTLPMetric;
+        
+        // Handle both JSON and protobuf
+        if (req.is('application/x-protobuf')) {
+          return res.status(415).json({ error: 'Protobuf support requires @opentelemetry/otlp-transformer' });
+        }
+        
+        otlpMetric = req.body as OTLPMetric;
+        
+        // Validate request body
+        if (!otlpMetric || !otlpMetric.resourceMetrics || otlpMetric.resourceMetrics.length === 0) {
+          return res.status(400).json({ error: 'Invalid or empty request body' });
+        }
+        
         await this.processMetrics(otlpMetric);
         res.status(200).json({ success: true });
       } catch (error) {
@@ -102,7 +131,20 @@ export class OTLPReceiver {
     // OTLP logs endpoint
     this.app.post('/v1/logs', async (req: Request, res: Response) => {
       try {
-        const otlpLog = req.body as OTLPLog;
+        let otlpLog: OTLPLog;
+        
+        // Handle both JSON and protobuf
+        if (req.is('application/x-protobuf')) {
+          return res.status(415).json({ error: 'Protobuf support requires @opentelemetry/otlp-transformer' });
+        }
+        
+        otlpLog = req.body as OTLPLog;
+        
+        // Validate request body
+        if (!otlpLog || !otlpLog.resourceLogs || otlpLog.resourceLogs.length === 0) {
+          return res.status(400).json({ error: 'Invalid or empty request body' });
+        }
+        
         await this.processLogs(otlpLog);
         res.status(200).json({ success: true });
       } catch (error) {
@@ -113,6 +155,8 @@ export class OTLPReceiver {
   }
 
   private async processTraces(otlpTrace: OTLPTrace) {
+    const spansByTrace = new Map<string, any[]>();
+    
     for (const resourceSpan of otlpTrace.resourceSpans) {
       const resourceAttrs = this.parseAttributes(resourceSpan.resource.attributes);
 
@@ -120,15 +164,7 @@ export class OTLPReceiver {
         for (const span of scopeSpan.spans) {
           const spanAttrs = this.parseAttributes(span.attributes);
 
-          // Check if this is a GenAI span
-          const isGenAI = spanAttrs['gen_ai.system'] || spanAttrs['gen_ai.request.model'];
-
-          if (isGenAI) {
-            // Process as agent trace
-            await this.processGenAISpan(span, spanAttrs, resourceAttrs);
-          }
-
-          // Store as signal
+          // Store as signal - persist ALL spans
           const signal: Signal = {
             id: `signal-${span.spanId}`,
             timestamp: Number(span.startTimeUnixNano) / 1000000,
@@ -145,24 +181,50 @@ export class OTLPReceiver {
             },
           };
 
-          // In real implementation, would persist signals
-          // this.storage.saveSignal(signal);
+          this.storage.saveSignal(signal);
+          
+          // Group spans by trace for agent trace processing
+          if (!spansByTrace.has(span.traceId)) {
+            spansByTrace.set(span.traceId, []);
+          }
+          spansByTrace.get(span.traceId)!.push({ span, spanAttrs, resourceAttrs });
         }
       }
     }
+    
+    // Process GenAI traces with all their spans
+    for (const [traceId, spans] of spansByTrace) {
+      await this.processGenAITrace(traceId, spans);
+    }
   }
 
-  private async processGenAISpan(span: any, spanAttrs: any, resourceAttrs: any) {
-    // Extract GenAI-specific attributes
-    const model = spanAttrs['gen_ai.request.model'] || spanAttrs['gen_ai.response.model'];
-    const tokens = {
-      input: parseInt(spanAttrs['gen_ai.usage.input_tokens'] || '0'),
-      output: parseInt(spanAttrs['gen_ai.usage.output_tokens'] || '0'),
-    };
-
-    // Check if this is a root span (no parent) to create agent trace
-    if (!span.parentSpanId && span.name.includes('agent')) {
-      const agentSpan: AgentSpan = {
+  private async processGenAITrace(traceId: string, spans: any[]) {
+    // Check if any span is a GenAI span
+    const hasGenAI = spans.some(({ spanAttrs }) => 
+      spanAttrs['gen_ai.system'] || spanAttrs['gen_ai.request.model']
+    );
+    
+    if (!hasGenAI) {
+      return;
+    }
+    
+    // Find root span (no parent)
+    const rootSpanData = spans.find(({ span }) => !span.parentSpanId);
+    if (!rootSpanData) {
+      return;
+    }
+    
+    const { span: rootSpan, spanAttrs: rootAttrs, resourceAttrs } = rootSpanData;
+    
+    // Convert all spans to AgentSpan format
+    const agentSpans: AgentSpan[] = spans.map(({ span, spanAttrs }) => {
+      const model = spanAttrs['gen_ai.request.model'] || spanAttrs['gen_ai.response.model'];
+      const tokens = {
+        input: parseInt(spanAttrs['gen_ai.usage.input_tokens'] || '0'),
+        output: parseInt(spanAttrs['gen_ai.usage.output_tokens'] || '0'),
+      };
+      
+      return {
         spanId: span.spanId,
         name: span.name,
         type: this.inferSpanType(span.name, spanAttrs),
@@ -171,35 +233,41 @@ export class OTLPReceiver {
         attributes: spanAttrs,
         tokens: tokens.input + tokens.output,
       };
+    });
+    
+    // Calculate total metrics
+    const totalTokens = agentSpans.reduce((sum, s) => sum + (s.tokens || 0), 0);
+    const model = rootAttrs['gen_ai.request.model'] || rootAttrs['gen_ai.response.model'] || 'unknown';
+    
+    const agentTrace: AgentTrace = {
+      traceId,
+      agentId: resourceAttrs['service.name'] || 'unknown',
+      goal: rootAttrs['agent.goal'] || rootSpan.name,
+      plan: [],
+      model,
+      spans: agentSpans,
+      metrics: {
+        totalTokens,
+        totalCost: this.calculateCost(model, totalTokens),
+        wastedTokens: 0,
+        wastedCost: 0,
+        duration: Math.max(...agentSpans.map(s => s.endTime)) - Math.min(...agentSpans.map(s => s.startTime)),
+      },
+      loops: [],
+    };
 
-      const agentTrace: AgentTrace = {
-        traceId: span.traceId,
-        agentId: resourceAttrs['service.name'] || 'unknown',
-        goal: spanAttrs['agent.goal'] || span.name,
-        plan: [],
-        model: model || 'unknown',
-        spans: [agentSpan],
-        metrics: {
-          totalTokens: tokens.input + tokens.output,
-          totalCost: this.calculateCost(model, tokens.input + tokens.output),
-          wastedTokens: 0,
-          wastedCost: 0,
-          duration: Number(span.endTimeUnixNano) / 1000000 - Number(span.startTimeUnixNano) / 1000000,
-        },
-        loops: [],
-      };
-
-      this.storage.saveAgentTrace(agentTrace);
-    }
+    this.storage.saveAgentTrace(agentTrace);
   }
 
   private inferSpanType(name: string, attrs: any): AgentSpan['type'] {
     const lowerName = name.toLowerCase();
-    if (lowerName.includes('plan')) return 'plan';
-    if (lowerName.includes('retriev') || lowerName.includes('search')) return 'retrieval';
-    if (lowerName.includes('memory')) return 'memory';
-    if (lowerName.includes('tool') || lowerName.includes('execute')) return 'execute_tool';
-    if (lowerName.includes('workflow')) return 'invoke_workflow';
+    
+    // Use word boundaries to avoid substring matches like "research" -> "retrieval"
+    if (/\bplan\b/.test(lowerName)) return 'plan';
+    if (/\bretrie/.test(lowerName) || /\bsearch\b/.test(lowerName)) return 'retrieval';
+    if (/\bmemory\b/.test(lowerName)) return 'memory';
+    if (/\btool\b/.test(lowerName) || /\bexecute\b/.test(lowerName)) return 'execute_tool';
+    if (/\bworkflow\b/.test(lowerName)) return 'invoke_workflow';
     return 'invoke_agent';
   }
 
@@ -230,8 +298,7 @@ export class OTLPReceiver {
             },
           };
 
-          // In real implementation, would persist signals
-          // this.storage.saveSignal(signal);
+          this.storage.saveSignal(signal);
         }
       }
     }
@@ -258,8 +325,7 @@ export class OTLPReceiver {
             },
           };
 
-          // In real implementation, would persist signals
-          // this.storage.saveSignal(signal);
+          this.storage.saveSignal(signal);
         }
       }
     }
@@ -276,7 +342,7 @@ export class OTLPReceiver {
 
   start(): Promise<void> {
     return new Promise((resolve) => {
-      this.app.listen(this.port, () => {
+      this.server = this.app.listen(this.port, () => {
         console.log(`🔌 OTLP Receiver listening on port ${this.port}`);
         console.log(`   Traces: http://localhost:${this.port}/v1/traces`);
         console.log(`   Metrics: http://localhost:${this.port}/v1/metrics`);
@@ -286,7 +352,19 @@ export class OTLPReceiver {
     });
   }
 
-  stop(): void {
-    // In real implementation, would close the server
+  stop(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.server) {
+        this.server.close((err: any) => {
+          if (err) {
+            reject(err);
+          } else {
+            resolve();
+          }
+        });
+      } else {
+        resolve();
+      }
+    });
   }
 }

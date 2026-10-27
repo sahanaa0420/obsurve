@@ -1,44 +1,36 @@
 import chalk from 'chalk';
-import { CardinalityFirewall } from '@obsurve/core';
+import { CardinalityFirewall, Storage } from '@obsurve/core';
 import Table from 'cli-table3';
 
 export async function firewallCommand(action: string) {
   if (action === 'analyze') {
     console.log(chalk.bold.cyan('\n🛡️  Cardinality Firewall Analysis\n'));
 
+    const storage = new Storage();
     const firewall = new CardinalityFirewall();
 
-    const mockMetrics = [];
-    for (let i = 0; i < 100; i++) {
-      mockMetrics.push({
-        name: 'http.request.duration',
-        attributes: {
-          method: Math.random() > 0.5 ? 'GET' : 'POST',
-          endpoint: ['/api/users', '/api/products', '/checkout', '/search'][Math.floor(Math.random() * 4)],
-          session_id: `session-${Math.floor(Math.random() * 10000)}`,
-          user_id: `user-${Math.floor(Math.random() * 1000)}`,
-        },
-        value: Math.random() * 500,
-        timestamp: Date.now(),
-      });
+    // Fetch stored metrics from the database
+    const signals = storage.getSignals('metric', 1000);
+    
+    const metricsData = signals.map(signal => {
+      const data = signal.data as any;
+      return {
+        name: data.name || 'unknown',
+        attributes: data.attributes || {},
+        value: data.value || 0,
+        timestamp: signal.timestamp,
+      };
+    }).filter(m => m.name !== 'unknown');
+    
+    if (metricsData.length === 0) {
+      console.log(chalk.yellow('⚠️  No metrics found in database. Run `loop serve` and send some OTLP metrics first.\n'));
+      storage.close();
+      return;
     }
 
-    for (let i = 0; i < 50; i++) {
-      mockMetrics.push({
-        name: 'cache.operations',
-        attributes: {
-          operation: Math.random() > 0.5 ? 'get' : 'set',
-          cache_key: `key-${i}`,
-          user_email: `user${i}@example.com`,
-        },
-        value: 1,
-        timestamp: Date.now(),
-      });
-    }
+    console.log(chalk.gray(`Analyzing ${metricsData.length} stored metrics...\n`));
 
-    console.log(chalk.gray('Analyzing telemetry stream...\n'));
-
-    const report = firewall.analyze(mockMetrics);
+    const report = firewall.analyze(metricsData);
 
     console.log(chalk.bold('Metric Cardinality Summary:\n'));
 
@@ -97,5 +89,7 @@ export async function firewallCommand(action: string) {
     console.log(chalk.cyan('  • Implement sampling for high-volume metrics'));
     console.log(chalk.cyan('  • Move unbounded attributes to logs/traces only'));
     console.log();
+    
+    storage.close();
   }
 }
