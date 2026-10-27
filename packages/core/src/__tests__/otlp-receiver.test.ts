@@ -1,18 +1,20 @@
 import { OTLPReceiver, OTLPTrace, OTLPMetric, OTLPLog } from '../otlp-receiver';
-import { Storage } from '../storage';
+import { makeTempStorage, TempStorage } from './helpers/tmp-db';
 
 describe('OTLPReceiver', () => {
-  let storage: Storage;
+  let tmp: TempStorage;
+  let storage: TempStorage['storage'];
   let receiver: OTLPReceiver;
 
   beforeEach(() => {
-    storage = new Storage(':memory:');
-    receiver = new OTLPReceiver(storage, 14318); // Use different port for tests
+    tmp = makeTempStorage();
+    storage = tmp.storage;
+    receiver = new OTLPReceiver(storage, 0, { quiet: true }); // port 0 = ephemeral
   });
 
   afterEach(async () => {
     await receiver.stop();
-    storage.close();
+    tmp.cleanup();
   });
 
   describe('Trace Processing', () => {
@@ -47,8 +49,19 @@ describe('OTLPReceiver', () => {
       };
 
       await (receiver as any).processTraces(otlpTrace);
-      // Test passes if no error thrown
-      expect(true).toBe(true);
+
+      // Not a GenAI trace: no agent trace, but the span is stored as a signal with parsed attributes
+      expect(storage.getAgentTrace('trace123')).toBeNull();
+      const signals = storage.getSignals('trace', 10);
+      expect(signals).toHaveLength(1);
+      expect(signals[0].data).toMatchObject({
+        traceId: 'trace123',
+        spanId: 'span123',
+        name: 'test-span',
+        durationMs: 1000,
+        attributes: { 'test.attr': 'value' },
+        resource: { 'service.name': 'test-service' },
+      });
     });
 
     it('should process GenAI spans', async () => {
@@ -127,7 +140,16 @@ describe('OTLPReceiver', () => {
       };
 
       await (receiver as any).processMetrics(otlpMetric);
-      expect(true).toBe(true);
+
+      const signals = storage.getSignals('metric', 10);
+      expect(signals).toHaveLength(1);
+      expect(signals[0].data).toMatchObject({
+        name: 'http.request.duration',
+        unit: 'ms',
+        kind: 'gauge',
+        value: 123.45,
+        resource: { 'service.name': 'test-service' },
+      });
     });
   });
 
@@ -161,7 +183,15 @@ describe('OTLPReceiver', () => {
       };
 
       await (receiver as any).processLogs(otlpLog);
-      expect(true).toBe(true);
+
+      const signals = storage.getSignals('log', 10);
+      expect(signals).toHaveLength(1);
+      expect(signals[0].data).toMatchObject({
+        severity: 'INFO',
+        body: 'Test log message',
+        attributes: { 'log.level': 'info' },
+        resource: { 'service.name': 'test-service' },
+      });
     });
   });
 
@@ -177,6 +207,17 @@ describe('OTLPReceiver', () => {
       expect(parsed.key1).toBe('value1');
       expect(parsed.key2).toBe(42);
       expect(parsed.key3).toBe(3.14);
+    });
+
+    it('should parse bool, string-encoded int64, arrays and kvlists (OTLP/JSON)', () => {
+      const parsed = (receiver as any).parseAttributes([
+        { key: 'b', value: { boolValue: false } },
+        { key: 'zero', value: { intValue: 0 } },
+        { key: 'i64', value: { intValue: '9007199254740991' } },
+        { key: 'arr', value: { arrayValue: { values: [{ stringValue: 'x' }, { intValue: '2' }] } } },
+        { key: 'kv', value: { kvlistValue: { values: [{ key: 'a', value: { boolValue: true } }] } } },
+      ]);
+      expect(parsed).toEqual({ b: false, zero: 0, i64: 9007199254740991, arr: ['x', 2], kv: { a: true } });
     });
   });
 
@@ -208,6 +249,18 @@ describe('OTLPReceiver', () => {
       expect(type).toBe('execute_tool');
     });
     
+    it('should type "invoke_agent research-agent" as invoke_agent, not retrieval', () => {
+      const type = (receiver as any).inferSpanType('invoke_agent research-agent', {});
+      expect(type).toBe('invoke_agent');
+    });
+
+    it('should use the leading GenAI operation, not words in the target name', () => {
+      expect((receiver as any).inferSpanType('execute_tool search_web', {})).toBe('execute_tool');
+      expect((receiver as any).inferSpanType('invoke_agent search-agent', {})).toBe('invoke_agent');
+      expect((receiver as any).inferSpanType('retrieval docs', {})).toBe('retrieval');
+      expect((receiver as any).inferSpanType('anything', { 'gen_ai.operation.name': 'execute_tool' })).toBe('execute_tool');
+    });
+
     it('should not match "research" as retrieval (substring bug fix)', () => {
       const type = (receiver as any).inferSpanType('research topic', {});
       expect(type).not.toBe('retrieval');

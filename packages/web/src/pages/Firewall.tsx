@@ -18,57 +18,40 @@ interface MetricCardinality {
   }>;
 }
 
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
+
 export default function Firewall() {
   const [warnings, setWarnings] = useState<CardinalityWarning[]>([]);
   const [metrics, setMetrics] = useState<MetricCardinality[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const mockWarnings: CardinalityWarning[] = [
-      {
-        severity: 'critical',
-        metric: 'http.request.duration',
-        attribute: 'user_email',
-        issue: 'Potential PII detected in attribute values',
-        recommendation: 'Redact or remove PII from "user_email"',
-      },
-      {
-        severity: 'critical',
-        metric: 'cache.operations',
-        attribute: 'cache_key',
-        issue: 'High cardinality detected: 10,000 unique values',
-        recommendation: 'Remove "cache_key" from metrics or use bucketing',
-      },
-      {
-        severity: 'warning',
-        metric: 'database.queries',
-        attribute: 'query_id',
-        issue: 'High cardinality detected: 500 unique values',
-        recommendation: 'Consider sampling or bucketing for "query_id"',
-      },
-    ];
-
-    const mockMetrics: MetricCardinality[] = [
-      {
-        name: 'http.request.duration',
-        currentSeries: 2400,
-        attributes: [
-          { name: 'method', uniqueValues: 5, type: 'low' },
-          { name: 'status', uniqueValues: 8, type: 'low' },
-          { name: 'user_email', uniqueValues: 10000, type: 'unbounded' },
-        ],
-      },
-      {
-        name: 'cache.operations',
-        currentSeries: 15000,
-        attributes: [
-          { name: 'operation', uniqueValues: 4, type: 'low' },
-          { name: 'cache_key', uniqueValues: 10000, type: 'unbounded' },
-        ],
-      },
-    ];
-
-    setWarnings(mockWarnings);
-    setMetrics(mockMetrics);
+    async function fetchFirewallData() {
+      try {
+        setLoading(true);
+        setError(null);
+        const [warningsRes, metricsRes] = await Promise.all([
+          fetch(`${API_BASE_URL}/api/firewall/warnings`),
+          fetch(`${API_BASE_URL}/api/firewall/metrics`),
+        ]);
+        
+        if (!warningsRes.ok || !metricsRes.ok) {
+          throw new Error('Failed to fetch firewall data');
+        }
+        
+        const warningsData = await warningsRes.json();
+        const metricsData = await metricsRes.json();
+        
+        setWarnings(warningsData);
+        setMetrics(metricsData);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to fetch firewall data');
+      } finally {
+        setLoading(false);
+      }
+    }
+    fetchFirewallData();
   }, []);
 
   const getCardinalityColor = (type: string) => {
@@ -83,6 +66,49 @@ export default function Firewall() {
         return '#9ae6b4';
     }
   };
+
+  if (loading) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Cardinality Firewall
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>Loading firewall data...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Cardinality Firewall
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#fc8181' }}>
+            Error: {error}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (warnings.length === 0 && metrics.length === 0) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Cardinality Firewall
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>
+            No cardinality data yet. Send metrics to <code>http://localhost:4318</code> to see analysis.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>

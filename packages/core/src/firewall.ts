@@ -7,7 +7,7 @@ import {
   Policy,
 } from './types';
 
-interface MetricData {
+export interface MetricData {
   name: string;
   attributes: Record<string, string>;
   value: number;
@@ -101,6 +101,15 @@ export class CardinalityFirewall {
 
   addPolicy(policy: Policy): void {
     this.policies.push(policy);
+  }
+
+  setPolicies(policies: Policy[]): void {
+    this.policies = [...policies];
+  }
+
+  /** Record attribute values for cardinality tracking without producing a report. */
+  observe(metrics: MetricData[]): void {
+    this.updateCardinality(metrics);
   }
 
   private updateCardinality(metrics: MetricData[]): void {
@@ -206,7 +215,7 @@ export class CardinalityFirewall {
     }
 
     if (action.type === 'redact') {
-      const redacted = { ...metric };
+      const redacted = { ...metric, attributes: { ...metric.attributes } };
       for (const [key, value] of Object.entries(redacted.attributes)) {
         if (this.isPII(key, [value])) {
           redacted.attributes[key] = '[REDACTED]';

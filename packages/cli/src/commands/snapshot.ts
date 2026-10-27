@@ -1,42 +1,19 @@
-import { Storage } from '@obsurve/core';
+import { Storage, createSnapshotFromSignals, parsePolicy } from '@obsurve/core';
 import chalk from 'chalk';
 
 export async function snapshotCommand(action: string, ...args: string[]) {
   const storage = new Storage();
 
   switch (action) {
-    case 'create':
-      console.log(chalk.cyan('📸 Creating production snapshot...\n'));
-      
-      // Create a snapshot with current data
-      const snapshotId = `snap-${Date.now()}`;
-      const snapshot = {
-        id: snapshotId,
-        commitHash: process.env.GIT_COMMIT || 'unknown',
-        timestamp: Date.now(),
-        deployment: {
-          version: process.env.VERSION || 'dev',
-          commit: process.env.GIT_COMMIT || 'unknown',
-          environment: process.env.ENVIRONMENT || 'development',
-        },
-        dependencies: [],
-        models: [],
-        featureFlags: [],
-        metrics: {
-          latency: { p50: 0, p95: 0, p99: 0 },
-          errorRate: 0,
-          throughput: 0,
-          availability: 1.0,
-        },
-        resources: {
-          cpu: 0,
-          memory: 0,
-        },
-      };
-      
+    case 'create': {
+      console.log(chalk.cyan('📸 Creating production snapshot from stored signals...\n'));
+      const snapshot = createSnapshotFromSignals(storage);
       storage.saveSnapshot(snapshot);
-      console.log(chalk.green('✓ Snapshot created: ' + snapshotId));
+      console.log(chalk.green('✓ Snapshot created: ' + snapshot.id));
+      console.log(chalk.gray(`  Latency p50/p95/p99: ${snapshot.metrics.latency.p50}/${snapshot.metrics.latency.p95}/${snapshot.metrics.latency.p99}ms`));
+      console.log(chalk.gray(`  Error rate: ${snapshot.metrics.errorRate}  Throughput: ${snapshot.metrics.throughput}/s`));
       break;
+    }
 
     case 'list':
       console.log(chalk.cyan('📋 Production Snapshots\n'));
@@ -54,7 +31,9 @@ export async function snapshotCommand(action: string, ...args: string[]) {
       break;
 
     default:
-      console.log('Usage: loop snapshot <create|list>');
+      console.error(chalk.red(`Unknown snapshot action "${action}". Usage: loop snapshot <create|list>`));
+      storage.close();
+      process.exit(1);
   }
 
   storage.close();
@@ -78,15 +57,11 @@ export async function logCommand() {
   storage.close();
 }
 
-export async function policyCommand(action: string, argsOrCmd: any, ...rest: any[]) {
+export async function policyCommand(action: string, args: string[] = []) {
   const storage = new Storage();
-  
-  // Commander passes a Command object as the last argument when using [args...]
-  // Extract the actual arguments
-  const args: string[] = Array.isArray(argsOrCmd) ? argsOrCmd : (argsOrCmd && typeof argsOrCmd === 'string' ? [argsOrCmd, ...rest.filter(x => typeof x === 'string')] : []);
 
   switch (action) {
-    case 'list':
+    case 'list': {
       console.log(chalk.cyan('🛡️  Firewall Policies\n'));
       const policies = storage.listPolicies();
       if (policies.length === 0) {
@@ -101,51 +76,43 @@ export async function policyCommand(action: string, argsOrCmd: any, ...rest: any
         });
       }
       break;
+    }
 
-    case 'add':
-      if (args.length < 2) {
-        console.log(chalk.red('Usage: loop firewall:policy add <name> <condition-type> [threshold]'));
-        console.log(chalk.gray('Example: loop firewall:policy add "Block PII" pii'));
-        console.log(chalk.gray('Example: loop firewall:policy add "High Cardinality" cardinality 1000'));
-        break;
+    case 'add': {
+      const policyFile = args[0];
+      if (!policyFile) {
+        console.error(chalk.red('Error: Policy file path is required.'));
+        console.error(chalk.gray('Usage: loop firewall:policy add <policy-file.json>'));
+        storage.close();
+        process.exit(1);
       }
-      
-      const policyName = args[0];
-      const conditionType = args[1] as 'cardinality' | 'pii' | 'cost' | 'pattern';
-      const threshold = args[2] ? parseInt(args[2]) : undefined;
-      
-      // Validate condition type
-      const validTypes = ['cardinality', 'pii', 'cost', 'pattern'];
-      if (!validTypes.includes(conditionType)) {
-        console.log(chalk.red(`Invalid condition type: ${conditionType}`));
-        console.log(chalk.gray(`Valid types: ${validTypes.join(', ')}`));
-        break;
+
+      try {
+        const fs = await import('fs/promises');
+        const raw = await fs.readFile(policyFile, 'utf-8');
+        let doc: unknown;
+        try {
+          doc = JSON.parse(raw);
+        } catch (e: any) {
+          throw new Error(`invalid JSON in ${policyFile}: ${e.message}`);
+        }
+        const policy = parsePolicy(doc);
+        storage.savePolicy(policy);
+        console.log(chalk.green('✅ Policy added successfully:'));
+        console.log(chalk.white(`  Name: ${policy.name}`));
+        console.log(chalk.gray(`  ID: ${policy.id}`));
+      } catch (error: any) {
+        console.error(chalk.red(`Error: Failed to add policy - ${error.message}`));
+        storage.close();
+        process.exit(1);
       }
-      
-      const policyId = `policy-${Date.now()}`;
-      const actionType = conditionType === 'pii' ? 'redact' : 'sample';
-      const policy = {
-        id: policyId,
-        name: policyName,
-        condition: {
-          type: conditionType,
-          threshold: threshold,
-        },
-        action: {
-          type: actionType as 'drop' | 'sample' | 'redact' | 'alert',
-          rate: 0.1,
-        },
-      };
-      
-      storage.savePolicy(policy);
-      console.log(chalk.green(`✓ Policy created: ${policyId}`));
-      console.log(chalk.gray(`  Name: ${policyName}`));
-      console.log(chalk.gray(`  Condition: ${conditionType}${threshold ? ` (threshold: ${threshold})` : ''}`));
-      console.log(chalk.gray(`  Action: ${policy.action.type}`));
       break;
+    }
 
     default:
-      console.log('Usage: loop firewall:policy <list|add>');
+      console.error(chalk.red(`Unknown policy action "${action}". Usage: loop firewall:policy <list|add> [file]`));
+      storage.close();
+      process.exit(1);
   }
 
   storage.close();

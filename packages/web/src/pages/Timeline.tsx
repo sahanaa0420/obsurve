@@ -4,7 +4,8 @@ import { formatDistanceToNow } from 'date-fns';
 interface Snapshot {
   id: string;
   timestamp: number;
-  deployment: { version: string; commit: string };
+  commitHash: string;
+  deployment: { version: string; environment: string };
   dependencies: Array<{ name: string; version: string; previous?: string }>;
   metrics: {
     latency: { p50: number; p95: number; p99: number };
@@ -13,45 +14,37 @@ interface Snapshot {
   };
 }
 
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
+
 export default function Timeline() {
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [selectedA, setSelectedA] = useState<string>('');
   const [selectedB, setSelectedB] = useState<string>('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Mock data - in real app, fetch from API
-    const mockSnapshots: Snapshot[] = [
-      {
-        id: 'snap-817',
-        timestamp: Date.now() - 3600000,
-        deployment: { version: '817', commit: 'abc123' },
-        dependencies: [
-          { name: 'express', version: '4.18.0' },
-          { name: 'redis', version: '4.6.7' },
-        ],
-        metrics: {
-          latency: { p50: 150, p95: 300, p99: 2000 },
-          errorRate: 0.02,
-          throughput: 850,
-        },
-      },
-      {
-        id: 'snap-816',
-        timestamp: Date.now() - 7200000,
-        deployment: { version: '816', commit: 'def456' },
-        dependencies: [{ name: 'express', version: '4.18.0' }],
-        metrics: {
-          latency: { p50: 100, p95: 200, p99: 300 },
-          errorRate: 0.01,
-          throughput: 1000,
-        },
-      },
-    ];
-    setSnapshots(mockSnapshots);
-    if (mockSnapshots.length >= 2) {
-      setSelectedA(mockSnapshots[0].id);
-      setSelectedB(mockSnapshots[1].id);
+    async function fetchSnapshots() {
+      try {
+        setLoading(true);
+        setError(null);
+        const response = await fetch(`${API_BASE_URL}/api/snapshots`);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        setSnapshots(data);
+        if (data.length >= 2) {
+          setSelectedA(data[0].id);
+          setSelectedB(data[1].id);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to fetch snapshots');
+      } finally {
+        setLoading(false);
+      }
     }
+    fetchSnapshots();
   }, []);
 
   const snapshotA = snapshots.find((s) => s.id === selectedA);
@@ -115,6 +108,49 @@ export default function Timeline() {
       </div>
     );
   };
+
+  if (loading) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Production Timeline
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>Loading snapshots...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Production Timeline
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#fc8181' }}>
+            Error: {error}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (snapshots.length === 0) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Production Timeline
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>
+            No snapshots yet. Run <code>loop snapshot create</code> to create one.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>

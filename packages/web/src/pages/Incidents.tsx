@@ -17,54 +17,35 @@ interface Incident {
   similarIncident?: { id: string; similarity: number };
 }
 
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
+
 export default function Incidents() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [selectedIncident, setSelectedIncident] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const mockIncidents: Incident[] = [
-      {
-        id: 'INC-2024-001',
-        title: 'Checkout Latency Spike',
-        timestamp: Date.now() - 3600000,
-        severity: 'high',
-        fingerprint: 'cache_miss_storm_pattern',
-        causalChain: [
-          { type: 'deployment_change', description: 'Deploy v817' },
-          { type: 'cache_config_error', description: 'Cache TTL set to 0' },
-          { type: 'cache_miss_spike', description: 'Cache miss rate: 5% → 89%' },
-          { type: 'db_query_increase', description: 'DB queries +300%' },
-          { type: 'pool_saturation', description: 'Connection pool saturated' },
-          { type: 'latency_spike', description: 'p99: 200ms → 2000ms' },
-          { type: 'slo_violation', description: 'SLO breached for 12min' },
-        ],
-        hypotheses: [
-          {
-            agent: 'CacheHypothesizer',
-            claim: 'Cache configuration error after dependency update',
-            confidence: 0.88,
-            score: 0.92,
-          },
-          {
-            agent: 'LatencyHypothesizer',
-            claim: 'Latency spike caused by cache miss storm',
-            confidence: 0.9,
-            score: 0.89,
-          },
-          {
-            agent: 'ResourceHypothesizer',
-            claim: 'Connection pool saturation due to increased load',
-            confidence: 0.75,
-            score: 0.71,
-          },
-        ],
-        similarIncident: { id: 'INC-2024-09-15', similarity: 0.91 },
-      },
-    ];
-    setIncidents(mockIncidents);
-    if (mockIncidents.length > 0) {
-      setSelectedIncident(mockIncidents[0].id);
+    async function fetchIncidents() {
+      try {
+        setLoading(true);
+        setError(null);
+        const response = await fetch(`${API_BASE_URL}/api/incidents`);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        setIncidents(data);
+        if (data.length > 0) {
+          setSelectedIncident(data[0].id);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to fetch incidents');
+      } finally {
+        setLoading(false);
+      }
     }
+    fetchIncidents();
   }, []);
 
   const selected = incidents.find((i) => i.id === selectedIncident);
@@ -81,6 +62,49 @@ export default function Incidents() {
         return 'severity-low';
     }
   };
+
+  if (loading) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Incident Genome
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>Loading incidents...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Incident Genome
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#fc8181' }}>
+            Error: {error}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (incidents.length === 0) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Incident Genome
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>
+            No incidents yet. Incidents are detected automatically from anomalies.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>
