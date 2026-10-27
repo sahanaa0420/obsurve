@@ -74,7 +74,7 @@ program
   .action(() => firewallCommand('analyze'));
 
 program
-  .command('firewall:policy <action>')
+  .command('firewall:policy <action> [args...]')
   .description('Manage firewall policies (list|add)')
   .action(policyCommand);
 

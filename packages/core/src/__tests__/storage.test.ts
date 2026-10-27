@@ -1,5 +1,5 @@
 import { Storage } from '../storage';
-import { ProductionSnapshot, Incident, Hypothesis, AgentTrace, CardinalityReport, Policy } from '../types';
+import { ProductionSnapshot, Incident, Hypothesis, AgentTrace, CardinalityReport, Policy, Signal } from '../types';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { unlinkSync } from 'fs';
@@ -361,6 +361,7 @@ describe('Storage', () => {
       expect(tableNames).toContain('incidents');
       expect(tableNames).toContain('hypotheses');
       expect(tableNames).toContain('agent_traces');
+      expect(tableNames).toContain('signals');
       expect(tableNames).toContain('cardinality_reports');
       expect(tableNames).toContain('policies');
     });
@@ -375,6 +376,78 @@ describe('Storage', () => {
       expect(indexNames).toContain('idx_snapshots_timestamp');
       expect(indexNames).toContain('idx_incidents_timestamp');
       expect(indexNames).toContain('idx_incidents_fingerprint');
+      expect(indexNames).toContain('idx_signals_timestamp');
+      expect(indexNames).toContain('idx_signals_type');
+    });
+  });
+  
+  describe('Signal Management', () => {
+    it('should save and retrieve signals', () => {
+      const signal: Signal = {
+        id: 'signal-1',
+        timestamp: Date.now(),
+        type: 'trace',
+        source: 'otlp',
+        data: {
+          traceId: 'trace-123',
+          spanId: 'span-456',
+          name: 'test span',
+        },
+      };
+      
+      storage.saveSignal(signal);
+      
+      const signals = storage.getSignals('trace', 10);
+      expect(signals.length).toBeGreaterThan(0);
+      expect(signals[0].id).toBe('signal-1');
+      expect(signals[0].type).toBe('trace');
+    });
+    
+    it('should filter signals by type', () => {
+      storage.saveSignal({
+        id: 'signal-trace',
+        timestamp: Date.now(),
+        type: 'trace',
+        source: 'otlp',
+        data: {},
+      });
+      
+      storage.saveSignal({
+        id: 'signal-metric',
+        timestamp: Date.now(),
+        type: 'metric',
+        source: 'otlp',
+        data: {},
+      });
+      
+      const traceSignals = storage.getSignals('trace', 10);
+      const metricSignals = storage.getSignals('metric', 10);
+      
+      expect(traceSignals.length).toBe(1);
+      expect(metricSignals.length).toBe(1);
+      expect(traceSignals[0].id).toBe('signal-trace');
+      expect(metricSignals[0].id).toBe('signal-metric');
+    });
+    
+    it('should retrieve all signals when no type filter', () => {
+      storage.saveSignal({
+        id: 'signal-1',
+        timestamp: Date.now(),
+        type: 'trace',
+        source: 'otlp',
+        data: {},
+      });
+      
+      storage.saveSignal({
+        id: 'signal-2',
+        timestamp: Date.now(),
+        type: 'metric',
+        source: 'otlp',
+        data: {},
+      });
+      
+      const allSignals = storage.getSignals(undefined, 100);
+      expect(allSignals.length).toBe(2);
     });
   });
 });
