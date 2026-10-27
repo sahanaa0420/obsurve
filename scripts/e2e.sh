@@ -46,29 +46,29 @@ echo
 
 # 5. Test snapshot commands
 echo "5. Testing snapshot commands..."
-./packages/cli/dist/index.js snapshot create || { echo "FAIL: snapshot create failed"; exit 1; }
-./packages/cli/dist/index.js snapshot list | grep "snap-" || { echo "FAIL: snapshot list empty"; exit 1; }
+node packages/cli/dist/index.js snapshot create || { echo "FAIL: snapshot create failed"; exit 1; }
+node packages/cli/dist/index.js snapshot list | grep "snap-" || { echo "FAIL: snapshot list empty"; exit 1; }
 echo "✓ Snapshot commands work"
 echo
 
 # 6. Test log command
 echo "6. Testing log command..."
-./packages/cli/dist/index.js log | grep "snap-" || { echo "FAIL: log command empty"; exit 1; }
+node packages/cli/dist/index.js log | grep "snap-" || { echo "FAIL: log command empty"; exit 1; }
 echo "✓ Log command works"
 echo
 
 # 7. Test diff command (needs 2 snapshots)
 echo "7. Testing diff command..."
-./packages/cli/dist/index.js snapshot create
-SNAP1=$(./packages/cli/dist/index.js snapshot list | grep -o "snap-[0-9]*" | head -1)
-SNAP2=$(./packages/cli/dist/index.js snapshot list | grep -o "snap-[0-9]*" | tail -1)
-./packages/cli/dist/index.js diff "$SNAP1" "$SNAP2" || { echo "FAIL: diff failed"; exit 1; }
+node packages/cli/dist/index.js snapshot create
+SNAP1=$(node packages/cli/dist/index.js snapshot list | grep -o "snap-[0-9]*" | head -1)
+SNAP2=$(node packages/cli/dist/index.js snapshot list | grep -o "snap-[0-9]*" | tail -1)
+node packages/cli/dist/index.js diff "$SNAP1" "$SNAP2" || { echo "FAIL: diff failed"; exit 1; }
 echo "✓ Diff command works"
 echo
 
 # 8. Start OTLP receiver in background
 echo "8. Starting OTLP receiver..."
-./packages/cli/dist/index.js serve &
+node packages/cli/dist/index.js serve &
 SERVE_PID=$!
 sleep 2
 
@@ -143,7 +143,7 @@ echo
 # 11. Verify data persisted
 echo "11. Verifying OTLP data persisted..."
 sleep 1
-./packages/cli/dist/index.js agent:analyze test-trace-123 || { echo "FAIL: agent:analyze failed"; kill $SERVE_PID; exit 1; }
+node packages/cli/dist/index.js agent:analyze test-trace-123 || { echo "FAIL: agent:analyze failed"; kill $SERVE_PID; exit 1; }
 echo "✓ Agent trace persisted"
 echo
 
