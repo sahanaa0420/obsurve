@@ -78,23 +78,24 @@ export class OTLPReceiver {
     // OTLP traces endpoint
     this.app.post('/v1/traces', async (req: Request, res: Response) => {
       try {
+        const contentType = req.get('content-type') || '';
+
+        // Check for protobuf content type first
+        if (contentType.includes('application/x-protobuf')) {
+          return res.status(415).json({ error: 'Protobuf not yet implemented' });
+        }
+
         // Check if body is empty
         if (!req.body || (typeof req.body === 'object' && Object.keys(req.body).length === 0)) {
           return res.status(400).json({ error: 'Empty or malformed request body' });
         }
 
-        const contentType = req.get('content-type') || '';
         let otlpTrace: OTLPTrace;
 
-        if (contentType.includes('application/x-protobuf')) {
-          // Handle protobuf encoding
-          return res.status(415).json({ error: 'Protobuf not yet implemented' });
-        } else {
-          // Handle JSON
-          otlpTrace = req.body as OTLPTrace;
-          if (!otlpTrace.resourceSpans) {
-            return res.status(400).json({ error: 'Invalid OTLP trace format' });
-          }
+        // Handle JSON
+        otlpTrace = req.body as OTLPTrace;
+        if (!otlpTrace.resourceSpans) {
+          return res.status(400).json({ error: 'Invalid OTLP trace format' });
         }
 
         await this.processTraces(otlpTrace);
@@ -108,20 +109,21 @@ export class OTLPReceiver {
     // OTLP metrics endpoint
     this.app.post('/v1/metrics', async (req: Request, res: Response) => {
       try {
+        const contentType = req.get('content-type') || '';
+
+        if (contentType.includes('application/x-protobuf')) {
+          return res.status(415).json({ error: 'Protobuf not yet implemented' });
+        }
+
         if (!req.body || (typeof req.body === 'object' && Object.keys(req.body).length === 0)) {
           return res.status(400).json({ error: 'Empty or malformed request body' });
         }
 
-        const contentType = req.get('content-type') || '';
         let otlpMetric: OTLPMetric;
 
-        if (contentType.includes('application/x-protobuf')) {
-          return res.status(415).json({ error: 'Protobuf not yet implemented' });
-        } else {
-          otlpMetric = req.body as OTLPMetric;
-          if (!otlpMetric.resourceMetrics) {
-            return res.status(400).json({ error: 'Invalid OTLP metric format' });
-          }
+        otlpMetric = req.body as OTLPMetric;
+        if (!otlpMetric.resourceMetrics) {
+          return res.status(400).json({ error: 'Invalid OTLP metric format' });
         }
 
         await this.processMetrics(otlpMetric);
@@ -135,20 +137,21 @@ export class OTLPReceiver {
     // OTLP logs endpoint
     this.app.post('/v1/logs', async (req: Request, res: Response) => {
       try {
+        const contentType = req.get('content-type') || '';
+
+        if (contentType.includes('application/x-protobuf')) {
+          return res.status(415).json({ error: 'Protobuf not yet implemented' });
+        }
+
         if (!req.body || (typeof req.body === 'object' && Object.keys(req.body).length === 0)) {
           return res.status(400).json({ error: 'Empty or malformed request body' });
         }
 
-        const contentType = req.get('content-type') || '';
         let otlpLog: OTLPLog;
 
-        if (contentType.includes('application/x-protobuf')) {
-          return res.status(415).json({ error: 'Protobuf not yet implemented' });
-        } else {
-          otlpLog = req.body as OTLPLog;
-          if (!otlpLog.resourceLogs) {
-            return res.status(400).json({ error: 'Invalid OTLP log format' });
-          }
+        otlpLog = req.body as OTLPLog;
+        if (!otlpLog.resourceLogs) {
+          return res.status(400).json({ error: 'Invalid OTLP log format' });
         }
 
         await this.processLogs(otlpLog);
