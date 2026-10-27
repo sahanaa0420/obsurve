@@ -61,6 +61,7 @@ export class OTLPReceiver {
   private app: express.Application;
   private storage: Storage;
   private port: number;
+  private server?: any;
 
   constructor(storage: Storage, port: number = 4318) {
     this.storage = storage;
@@ -125,7 +126,19 @@ export class OTLPReceiver {
         const contentType = req.get('content-type') || '';
 
         if (contentType.includes('application/x-protobuf')) {
-          return res.status(415).json({ error: 'Protobuf not yet implemented' });
+          const buffer = req.body;
+          if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+            return res.status(400).json({ error: 'Empty or invalid protobuf body' });
+          }
+          
+          try {
+            const otlpMetric = await this.decodeProtobufMetrics(buffer);
+            await this.processMetrics(otlpMetric);
+            return res.status(200).json({ success: true });
+          } catch (error) {
+            console.error('Error decoding protobuf metrics:', error);
+            return res.status(400).json({ error: 'Invalid protobuf format' });
+          }
         }
 
         if (!req.body || (typeof req.body === 'object' && Object.keys(req.body).length === 0)) {
@@ -153,7 +166,19 @@ export class OTLPReceiver {
         const contentType = req.get('content-type') || '';
 
         if (contentType.includes('application/x-protobuf')) {
-          return res.status(415).json({ error: 'Protobuf not yet implemented' });
+          const buffer = req.body;
+          if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+            return res.status(400).json({ error: 'Empty or invalid protobuf body' });
+          }
+          
+          try {
+            const otlpLog = await this.decodeProtobufLogs(buffer);
+            await this.processLogs(otlpLog);
+            return res.status(200).json({ success: true });
+          } catch (error) {
+            console.error('Error decoding protobuf logs:', error);
+            return res.status(400).json({ error: 'Invalid protobuf format' });
+          }
         }
 
         if (!req.body || (typeof req.body === 'object' && Object.keys(req.body).length === 0)) {
@@ -224,8 +249,7 @@ export class OTLPReceiver {
             resource: resourceAttrs,
           },
         };
-        // Persist signals
-        // this.storage.saveSignal(signal);
+        this.storage.saveSignal(signal);
       }
     }
   }
@@ -281,7 +305,8 @@ export class OTLPReceiver {
   private inferSpanType(name: string, attrs: any): AgentSpan['type'] {
     const lowerName = name.toLowerCase();
     if (lowerName.includes('plan')) return 'plan';
-    if (lowerName.includes('retriev') || lowerName.includes('search')) return 'retrieval';
+    // Match whole words to avoid "research" matching "search"
+    if (/\bretrie/.test(lowerName) || /\bsearch\b/.test(lowerName)) return 'retrieval';
     if (lowerName.includes('memory')) return 'memory';
     if (lowerName.includes('tool') || lowerName.includes('execute')) return 'execute_tool';
     if (lowerName.includes('workflow')) return 'invoke_workflow';
@@ -315,8 +340,7 @@ export class OTLPReceiver {
             },
           };
 
-          // In real implementation, would persist signals
-          // this.storage.saveSignal(signal);
+          this.storage.saveSignal(signal);
         }
       }
     }
@@ -343,8 +367,7 @@ export class OTLPReceiver {
             },
           };
 
-          // In real implementation, would persist signals
-          // this.storage.saveSignal(signal);
+          this.storage.saveSignal(signal);
         }
       }
     }
@@ -395,12 +418,13 @@ export class OTLPReceiver {
                           fields: {
                             traceId: { type: 'bytes', id: 1 },
                             spanId: { type: 'bytes', id: 2 },
-                            parentSpanId: { type: 'bytes', id: 3 },
-                            name: { type: 'string', id: 4 },
-                            kind: { type: 'int32', id: 5 },
-                            startTimeUnixNano: { type: 'fixed64', id: 6 },
-                            endTimeUnixNano: { type: 'fixed64', id: 7 },
-                            attributes: { rule: 'repeated', type: 'KeyValue', id: 8 }
+                            traceState: { type: 'string', id: 3 },
+                            parentSpanId: { type: 'bytes', id: 4 },
+                            name: { type: 'string', id: 5 },
+                            kind: { type: 'int32', id: 6 },
+                            startTimeUnixNano: { type: 'fixed64', id: 7 },
+                            endTimeUnixNano: { type: 'fixed64', id: 8 },
+                            attributes: { rule: 'repeated', type: 'KeyValue', id: 9 }
                           }
                         },
                         Resource: {
@@ -484,9 +508,257 @@ export class OTLPReceiver {
     return '';
   }
 
+  private async decodeProtobufMetrics(buffer: Buffer): Promise<OTLPMetric> {
+    const protobuf = await import('protobufjs');
+    
+    const root = protobuf.Root.fromJSON({
+      nested: {
+        opentelemetry: {
+          nested: {
+            proto: {
+              nested: {
+                metrics: {
+                  nested: {
+                    v1: {
+                      nested: {
+                        ExportMetricsServiceRequest: {
+                          fields: {
+                            resourceMetrics: { rule: 'repeated', type: 'ResourceMetrics', id: 1 }
+                          }
+                        },
+                        ResourceMetrics: {
+                          fields: {
+                            resource: { type: 'Resource', id: 1 },
+                            scopeMetrics: { rule: 'repeated', type: 'ScopeMetrics', id: 2 }
+                          }
+                        },
+                        ScopeMetrics: {
+                          fields: {
+                            metrics: { rule: 'repeated', type: 'Metric', id: 2 }
+                          }
+                        },
+                        Metric: {
+                          fields: {
+                            name: { type: 'string', id: 1 },
+                            unit: { type: 'string', id: 4 },
+                            gauge: { type: 'Gauge', id: 5 },
+                            sum: { type: 'Sum', id: 7 }
+                          }
+                        },
+                        Gauge: {
+                          fields: {
+                            dataPoints: { rule: 'repeated', type: 'NumberDataPoint', id: 1 }
+                          }
+                        },
+                        Sum: {
+                          fields: {
+                            dataPoints: { rule: 'repeated', type: 'NumberDataPoint', id: 1 }
+                          }
+                        },
+                        NumberDataPoint: {
+                          fields: {
+                            attributes: { rule: 'repeated', type: 'KeyValue', id: 7 },
+                            timeUnixNano: { type: 'fixed64', id: 2 },
+                            asDouble: { type: 'double', id: 4 },
+                            asInt: { type: 'sfixed64', id: 6 }
+                          }
+                        },
+                        Resource: {
+                          fields: {
+                            attributes: { rule: 'repeated', type: 'KeyValue', id: 1 }
+                          }
+                        },
+                        KeyValue: {
+                          fields: {
+                            key: { type: 'string', id: 1 },
+                            value: { type: 'AnyValue', id: 2 }
+                          }
+                        },
+                        AnyValue: {
+                          oneofs: {
+                            value: {
+                              oneof: ['stringValue', 'boolValue', 'intValue', 'doubleValue', 'arrayValue', 'kvlistValue', 'bytesValue']
+                            }
+                          },
+                          fields: {
+                            stringValue: { type: 'string', id: 1 },
+                            boolValue: { type: 'bool', id: 2 },
+                            intValue: { type: 'int64', id: 3 },
+                            doubleValue: { type: 'double', id: 4 },
+                            arrayValue: { type: 'ArrayValue', id: 5 },
+                            kvlistValue: { type: 'KeyValueList', id: 6 },
+                            bytesValue: { type: 'bytes', id: 7 }
+                          }
+                        },
+                        ArrayValue: {
+                          fields: {
+                            values: { rule: 'repeated', type: 'AnyValue', id: 1 }
+                          }
+                        },
+                        KeyValueList: {
+                          fields: {
+                            values: { rule: 'repeated', type: 'KeyValue', id: 1 }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const MetricsServiceRequest = root.lookupType('opentelemetry.proto.metrics.v1.ExportMetricsServiceRequest');
+    const decoded = MetricsServiceRequest.decode(buffer);
+    const object = MetricsServiceRequest.toObject(decoded, {
+      longs: String,
+      bytes: String,
+      defaults: true,
+      arrays: true,
+      objects: true
+    });
+
+    return {
+      resourceMetrics: object.resourceMetrics.map((rm: any) => ({
+        resource: {
+          attributes: rm.resource?.attributes || []
+        },
+        scopeMetrics: rm.scopeMetrics.map((sm: any) => ({
+          metrics: sm.metrics.map((metric: any) => ({
+            name: metric.name,
+            unit: metric.unit,
+            gauge: metric.gauge,
+            sum: metric.sum
+          }))
+        }))
+      }))
+    };
+  }
+
+  private async decodeProtobufLogs(buffer: Buffer): Promise<OTLPLog> {
+    const protobuf = await import('protobufjs');
+    
+    const root = protobuf.Root.fromJSON({
+      nested: {
+        opentelemetry: {
+          nested: {
+            proto: {
+              nested: {
+                logs: {
+                  nested: {
+                    v1: {
+                      nested: {
+                        ExportLogsServiceRequest: {
+                          fields: {
+                            resourceLogs: { rule: 'repeated', type: 'ResourceLogs', id: 1 }
+                          }
+                        },
+                        ResourceLogs: {
+                          fields: {
+                            resource: { type: 'Resource', id: 1 },
+                            scopeLogs: { rule: 'repeated', type: 'ScopeLogs', id: 2 }
+                          }
+                        },
+                        ScopeLogs: {
+                          fields: {
+                            logRecords: { rule: 'repeated', type: 'LogRecord', id: 2 }
+                          }
+                        },
+                        LogRecord: {
+                          fields: {
+                            timeUnixNano: { type: 'fixed64', id: 1 },
+                            severityNumber: { type: 'int32', id: 2 },
+                            severityText: { type: 'string', id: 3 },
+                            body: { type: 'AnyValue', id: 5 },
+                            attributes: { rule: 'repeated', type: 'KeyValue', id: 6 }
+                          }
+                        },
+                        Resource: {
+                          fields: {
+                            attributes: { rule: 'repeated', type: 'KeyValue', id: 1 }
+                          }
+                        },
+                        KeyValue: {
+                          fields: {
+                            key: { type: 'string', id: 1 },
+                            value: { type: 'AnyValue', id: 2 }
+                          }
+                        },
+                        AnyValue: {
+                          oneofs: {
+                            value: {
+                              oneof: ['stringValue', 'boolValue', 'intValue', 'doubleValue', 'arrayValue', 'kvlistValue', 'bytesValue']
+                            }
+                          },
+                          fields: {
+                            stringValue: { type: 'string', id: 1 },
+                            boolValue: { type: 'bool', id: 2 },
+                            intValue: { type: 'int64', id: 3 },
+                            doubleValue: { type: 'double', id: 4 },
+                            arrayValue: { type: 'ArrayValue', id: 5 },
+                            kvlistValue: { type: 'KeyValueList', id: 6 },
+                            bytesValue: { type: 'bytes', id: 7 }
+                          }
+                        },
+                        ArrayValue: {
+                          fields: {
+                            values: { rule: 'repeated', type: 'AnyValue', id: 1 }
+                          }
+                        },
+                        KeyValueList: {
+                          fields: {
+                            values: { rule: 'repeated', type: 'KeyValue', id: 1 }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const LogsServiceRequest = root.lookupType('opentelemetry.proto.logs.v1.ExportLogsServiceRequest');
+    const decoded = LogsServiceRequest.decode(buffer);
+    const object = LogsServiceRequest.toObject(decoded, {
+      longs: String,
+      bytes: String,
+      defaults: true,
+      arrays: true,
+      objects: true
+    });
+
+    return {
+      resourceLogs: object.resourceLogs.map((rl: any) => ({
+        resource: {
+          attributes: rl.resource?.attributes || []
+        },
+        scopeLogs: rl.scopeLogs.map((sl: any) => ({
+          logRecords: sl.logRecords.map((log: any) => ({
+            timeUnixNano: log.timeUnixNano.toString(),
+            severityNumber: log.severityNumber,
+            severityText: log.severityText,
+            body: log.body || { stringValue: '' },
+            attributes: log.attributes || []
+          }))
+        }))
+      }))
+    };
+  }
+
   start(): Promise<void> {
     return new Promise((resolve) => {
-      this.app.listen(this.port, () => {
+      this.server = this.app.listen(this.port, () => {
+        const address = this.server.address();
+        if (address && typeof address === 'object' && 'port' in address) {
+          this.port = address.port;
+        }
         console.log(`🔌 OTLP Receiver listening on port ${this.port}`);
         console.log(`   Traces: http://localhost:${this.port}/v1/traces`);
         console.log(`   Metrics: http://localhost:${this.port}/v1/metrics`);
@@ -496,7 +768,18 @@ export class OTLPReceiver {
     });
   }
 
-  stop(): void {
-    // In real implementation, would close the server
+  getPort(): number {
+    return this.port;
+  }
+
+  async stop(): Promise<void> {
+    if (this.server) {
+      return new Promise((resolve, reject) => {
+        this.server.close((err: any) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
   }
 }

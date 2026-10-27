@@ -9,9 +9,10 @@ describe('OTLPReceiver Protobuf Support', () => {
 
   beforeAll(async () => {
     storage = new Storage(':memory:');
-    port = 4319; // Use different port for testing
+    port = 0; // Use port 0 for dynamic port assignment
     receiver = new OTLPReceiver(storage, port);
     await receiver.start();
+    port = receiver.getPort(); // Get the actual assigned port
   });
 
   afterAll(async () => {
@@ -51,12 +52,13 @@ describe('OTLPReceiver Protobuf Support', () => {
                           fields: {
                             traceId: { type: 'bytes', id: 1 },
                             spanId: { type: 'bytes', id: 2 },
-                            parentSpanId: { type: 'bytes', id: 3 },
-                            name: { type: 'string', id: 4 },
-                            kind: { type: 'int32', id: 5 },
-                            startTimeUnixNano: { type: 'fixed64', id: 6 },
-                            endTimeUnixNano: { type: 'fixed64', id: 7 },
-                            attributes: { rule: 'repeated', type: 'KeyValue', id: 8 }
+                            traceState: { type: 'string', id: 3 },
+                            parentSpanId: { type: 'bytes', id: 4 },
+                            name: { type: 'string', id: 5 },
+                            kind: { type: 'int32', id: 6 },
+                            startTimeUnixNano: { type: 'fixed64', id: 7 },
+                            endTimeUnixNano: { type: 'fixed64', id: 8 },
+                            attributes: { rule: 'repeated', type: 'KeyValue', id: 9 }
                           }
                         },
                         Resource: {

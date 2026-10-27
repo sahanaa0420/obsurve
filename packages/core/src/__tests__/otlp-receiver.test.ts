@@ -7,7 +7,7 @@ describe('OTLPReceiver', () => {
 
   beforeEach(() => {
     storage = new Storage(':memory:');
-    receiver = new OTLPReceiver(storage, 14318); // Use different port for tests
+    receiver = new OTLPReceiver(storage, 0); // Use port 0 for tests
   });
 
   afterEach(async () => {
@@ -208,15 +208,14 @@ describe('OTLPReceiver', () => {
       expect(type).toBe('execute_tool');
     });
     
-    it.skip('should not match "research" as retrieval (substring bug fix)', () => {
+    it('should not match "research" as retrieval (substring bug fix)', () => {
       const type = (receiver as any).inferSpanType('research topic', {});
       expect(type).not.toBe('retrieval');
       expect(type).toBe('invoke_agent');
     });
   });
   
-  describe.skip('Signal Persistence', () => {
-    // TODO: Implement signal persistence
+  describe('Signal Persistence', () => {
     it('should persist trace signals to database', async () => {
       const otlpTrace: OTLPTrace = {
         resourceSpans: [

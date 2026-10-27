@@ -1,7 +1,11 @@
 import { Command } from 'commander';
 import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import express, { Request, Response } from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
 
 export async function uiCommand() {
   console.log('🚀 Starting obsurve UI dashboard...\n');
@@ -23,8 +27,8 @@ export async function uiCommand() {
   // Serve static files
   app.use(express.static(webDistDir));
 
-  // SPA fallback
-  app.get('*', (req: Request, res: Response) => {
+  // SPA fallback - handle all unmatched routes
+  app.use((req: Request, res: Response) => {
     res.sendFile(resolve(webDistDir, 'index.html'));
   });
 

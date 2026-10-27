@@ -197,11 +197,13 @@ const root = protobuf.Root.fromJSON({
                       fields: {
                         traceId: { type: 'bytes', id: 1 },
                         spanId: { type: 'bytes', id: 2 },
-                        name: { type: 'string', id: 4 },
-                        kind: { type: 'int32', id: 5 },
-                        startTimeUnixNano: { type: 'fixed64', id: 6 },
-                        endTimeUnixNano: { type: 'fixed64', id: 7 },
-                        attributes: { rule: 'repeated', type: 'KeyValue', id: 8 }
+                        traceState: { type: 'string', id: 3 },
+                        parentSpanId: { type: 'bytes', id: 4 },
+                        name: { type: 'string', id: 5 },
+                        kind: { type: 'int32', id: 6 },
+                        startTimeUnixNano: { type: 'fixed64', id: 7 },
+                        endTimeUnixNano: { type: 'fixed64', id: 8 },
+                        attributes: { rule: 'repeated', type: 'KeyValue', id: 9 }
                       }
                     },
                     Resource: {

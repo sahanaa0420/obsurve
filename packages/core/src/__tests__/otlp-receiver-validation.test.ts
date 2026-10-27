@@ -7,7 +7,7 @@ describe('OTLPReceiver', () => {
 
   beforeEach(() => {
     storage = new Storage(':memory:');
-    receiver = new OTLPReceiver(storage, 4318);
+    receiver = new OTLPReceiver(storage, 0); // Use port 0 for tests
   });
 
   afterEach(() => {
@@ -16,14 +16,10 @@ describe('OTLPReceiver', () => {
   });
 
   describe('malformed request handling', () => {
-    it('should return 400 for empty body', async () => {
-      // This test would require mocking express request/response
-      // For now, we'll test the processing logic directly
-      expect(true).toBe(true);
-    });
-
-    it('should return 415 for protobuf requests', async () => {
-      // Protobuf support not yet implemented
+    it('should handle empty trace data', async () => {
+      const emptyTrace = { resourceSpans: [] };
+      await (receiver as any).processTraces(emptyTrace);
+      // Should not throw
       expect(true).toBe(true);
     });
   });
