@@ -1,35 +1,43 @@
 import { Command } from 'commander';
-import { spawn } from 'child_process';
-import { resolve } from 'path';
+import { dirname, resolve } from 'path';
+import express, { Request, Response } from 'express';
+import { createProxyMiddleware } from 'http-proxy-middleware';
 
 export async function uiCommand() {
   console.log('🚀 Starting obsurve UI dashboard...\n');
 
-  // Assuming we're running from root or packages/cli/dist
-  const webDir = resolve(process.cwd(), 'packages/web');
+  // Resolve web package directory relative to this file
+  // This file is at packages/cli/dist/commands/ui.js
+  // We want packages/web/dist
+  const webDistDir = resolve(__dirname, '../../../web/dist');
 
-  console.log('Building web assets...');
-  const build = spawn('npm', ['run', 'build'], {
-    cwd: webDir,
-    stdio: 'inherit',
-    shell: true,
+  const app = express();
+
+  // Proxy API requests to backend
+  const apiProxy = createProxyMiddleware({
+    target: 'http://localhost:8080',
+    changeOrigin: true,
+  });
+  app.use('/api', apiProxy as any);
+
+  // Serve static files
+  app.use(express.static(webDistDir));
+
+  // SPA fallback
+  app.get('*', (req: Request, res: Response) => {
+    res.sendFile(resolve(webDistDir, 'index.html'));
   });
 
-  build.on('exit', (code) => {
-    if (code !== 0) {
-      console.error('Failed to build web assets');
-      process.exit(1);
-    }
+  const PORT = 4173;
+  app.listen(PORT, () => {
+    console.log(`✨ UI dashboard running at http://localhost:${PORT}`);
+    console.log(`   Make sure the API server is running at http://localhost:8080`);
+    console.log(`   Start it with: loop serve\n`);
+  });
 
-    console.log('\n✨ Starting preview server...\n');
-    const preview = spawn('npm', ['run', 'preview'], {
-      cwd: webDir,
-      stdio: 'inherit',
-      shell: true,
-    });
-
-    preview.on('exit', (code) => {
-      process.exit(code || 0);
-    });
+  // Keep process alive
+  process.on('SIGINT', () => {
+    console.log('\n👋 Shutting down...');
+    process.exit(0);
   });
 }

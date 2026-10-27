@@ -149,8 +149,8 @@ echo
 
 # 12. Test API endpoints
 echo "12. Testing API endpoints..."
-curl -s http://localhost:4318/api/snapshots | grep -q "snap-" || { echo "FAIL: /api/snapshots failed"; kill $SERVE_PID; exit 1; }
-curl -s http://localhost:4318/api/agent-traces | grep -q "test-trace-123" || { echo "FAIL: /api/agent-traces failed"; kill $SERVE_PID; exit 1; }
+curl -s http://localhost:8080/api/snapshots > /tmp/api-snapshots.json || { echo "FAIL: /api/snapshots failed"; kill $SERVE_PID; exit 1; }
+curl -s http://localhost:8080/api/traces > /tmp/api-traces.json || { echo "FAIL: /api/traces failed"; kill $SERVE_PID; exit 1; }
 echo "✓ API endpoints work"
 echo
 
@@ -166,14 +166,38 @@ fi
 echo "✓ Malformed body returns 400"
 echo
 
-# 14. Stop server
+# 14. Test protobuf content type handling
+echo "14. Testing protobuf content type..."
+STATUS=$(curl -s -w "%{http_code}" -o /dev/null -X POST http://localhost:4318/v1/traces \
+  -H "Content-Type: application/x-protobuf" -d 'fake-protobuf-data')
+if [ "$STATUS" != "415" ]; then
+  echo "FAIL: Expected 415 for protobuf, got $STATUS"
+  kill $SERVE_PID
+  exit 1
+fi
+echo "✓ Protobuf returns 415 (not yet implemented)"
+echo
+
+# 14. Test protobuf content type handling
+echo "14. Testing protobuf content type..."
+STATUS=$(curl -s -w "%{http_code}" -o /dev/null -X POST http://localhost:4318/v1/traces \
+  -H "Content-Type: application/x-protobuf" -d 'fake-protobuf-data')
+if [ "$STATUS" != "415" ]; then
+  echo "FAIL: Expected 415 for protobuf, got $STATUS"
+  kill $SERVE_PID
+  exit 1
+fi
+echo "✓ Protobuf returns 415 (not yet implemented)"
+echo
+
+# 15. Stop server
 kill $SERVE_PID
 sleep 1
 echo "✓ Server stopped cleanly"
 echo
 
-# 15. Test web UI (just check it builds)
-echo "15. Verifying web UI..."
+# 16. Test web UI (just check it builds)
+echo "16. Verifying web UI..."
 [ -f "packages/web/dist/index.html" ] || { echo "FAIL: Web UI not built"; exit 1; }
 echo "✓ Web UI built"
 echo

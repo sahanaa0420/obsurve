@@ -13,7 +13,6 @@ interface AgentTrace {
   agentId: string;
   goal: string;
   model: string;
-  timestamp: number;
   metrics: {
     totalTokens: number;
     wastedTokens: number;
@@ -26,55 +25,85 @@ interface AgentTrace {
     name: string;
     type: string;
     tokens?: number;
+    startTime: number;
   }>;
 }
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080';
 
 export default function AgentTraces() {
   const [traces, setTraces] = useState<AgentTrace[]>([]);
   const [selectedTrace, setSelectedTrace] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const mockTraces: AgentTrace[] = [
-      {
-        traceId: 'TRACE-2024-001',
-        agentId: 'agent-debug',
-        goal: 'Investigate cache miss spike',
-        model: 'gpt-4',
-        timestamp: Date.now() - 1800000,
-        metrics: {
-          totalTokens: 28800,
-          wastedTokens: 20400,
-          totalCost: 0.86,
-          wastedCost: 0.61,
-          duration: 45000,
-        },
-        loops: [
-          {
-            type: 'retrieval',
-            iterations: 7,
-            wastedTokens: 20400,
-            description: 'Same retrieval query executed 7 times: "cache.miss_rate"',
-          },
-        ],
-        spans: [
-          { name: 'Plan investigation', type: 'plan', tokens: 500 },
-          { name: 'Retrieve cache metrics', type: 'retrieval', tokens: 3200 },
-          { name: 'Retrieve cache metrics', type: 'retrieval', tokens: 3200 },
-          { name: 'Retrieve cache metrics', type: 'retrieval', tokens: 3200 },
-          { name: 'Analyze data', type: 'invoke_agent', tokens: 1500 },
-          { name: 'Retrieve cache metrics', type: 'retrieval', tokens: 3200 },
-          { name: 'Retrieve cache metrics', type: 'retrieval', tokens: 3200 },
-          { name: 'Generate report', type: 'execute_tool', tokens: 800 },
-        ],
-      },
-    ];
-    setTraces(mockTraces);
-    if (mockTraces.length > 0) {
-      setSelectedTrace(mockTraces[0].traceId);
+    async function fetchTraces() {
+      try {
+        setLoading(true);
+        setError(null);
+        const response = await fetch(`${API_BASE_URL}/api/traces`);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        setTraces(data);
+        if (data.length > 0) {
+          setSelectedTrace(data[0].traceId);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to fetch traces');
+      } finally {
+        setLoading(false);
+      }
     }
+    fetchTraces();
   }, []);
 
   const selected = traces.find((t) => t.traceId === selectedTrace);
+
+  if (loading) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Agent Flight Recorder
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>Loading traces...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Agent Flight Recorder
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#fc8181' }}>
+            Error: {error}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (traces.length === 0) {
+    return (
+      <div>
+        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
+          Agent Flight Recorder
+        </h1>
+        <div className="card">
+          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>
+            No agent traces yet. Send OTLP traces with GenAI semantic conventions to <code>http://localhost:4318</code>.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -105,7 +134,7 @@ export default function AgentTraces() {
                 {trace.goal}
               </h3>
               <p style={{ fontSize: '0.875rem', color: '#a0aec0', marginBottom: '0.5rem' }}>
-                {formatDistanceToNow(trace.timestamp, { addSuffix: true })}
+                {formatDistanceToNow(trace.spans[0]?.startTime || Date.now(), { addSuffix: true })}
               </p>
               {trace.loops.length > 0 && (
                 <span className="badge badge-warning">⚠️ {trace.loops.length} loop(s) detected</span>

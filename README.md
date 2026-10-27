@@ -10,7 +10,7 @@ OBSERVE → UNDERSTAND → HYPOTHESIZE → EXPERIMENT → DECIDE → SIMULATE �
     └────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-[![CI](https://img.shields.io/badge/CI-passing-brightgreen)](https://github.com)
+[![CI](https://github.com/sahanaa0420/obsurve/workflows/CI/badge.svg)](https://github.com/sahanaa0420/obsurve/actions)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3-blue)](https://www.typescriptlang.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -177,35 +177,20 @@ Intercept telemetry before storage, predict series explosion, flag PII (emails, 
 ### Using Docker (Recommended)
 
 ```bash
-# Run the demo
+# Run the server
 docker-compose up
 
-# Or build and run manually
-docker build -t obsurve .
-docker run obsurve demo
-```
-
-### Using npm
-
-```bash
-# Install globally
-npm install -g obsurve
-
-# Or run directly with npx
-npx obsurve demo
-
-# Start OTLP receiver
-npx obsurve serve
-
-# Launch web UI
-npx obsurve ui
+# The following ports will be available:
+# - 4318: OTLP receiver
+# - 8080: REST API
+# - 4173: Web UI (run `docker exec -it obsurve node packages/cli/dist/index.js ui`)
 ```
 
 ### From Source
 
 ```bash
 # Clone repository
-git clone https://github.com/yourusername/obsurve.git
+git clone https://github.com/sahanaa0420/obsurve.git
 cd obsurve
 
 # Install dependencies
@@ -219,9 +204,15 @@ npm run demo
 
 # Run tests
 npm test
+
+# Start OTLP receiver and API server
+npx loop serve
+
+# In another terminal, start web UI
+npx loop ui
 ```
 
-## New in v0.3
+## New in v0.1
 
 ### 🎨 Web Timeline UI
 
@@ -256,7 +247,8 @@ Supports:
 Configure your app:
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/json
+# Note: http/protobuf support is under development
 ```
 
 ### 📝 Additional CLI Commands
@@ -273,9 +265,22 @@ loop firewall:policy add <file>
 ```
 
 ## Installation
-npm install -g obsurve
-# or
-npx obsurve demo
+
+This project is currently available from source. To use it:
+
+```bash
+# Clone the repository
+git clone https://github.com/sahanaa0420/obsurve.git
+cd obsurve
+
+# Install and build
+npm install
+npm run build
+
+# Run commands
+npx loop demo
+npx loop serve
+npx loop ui
 ```
 
 ### Run the Demo
@@ -417,7 +422,7 @@ obsurve is **open source** and welcomes contributions!
 
 ```bash
 # Clone the repo
-git clone https://github.com/yourusername/obsurve.git
+git clone https://github.com/sahanaa0420/obsurve.git
 cd obsurve
 
 # Install dependencies

@@ -4,13 +4,15 @@ services:
   obsurve:
     build: .
     container_name: obsurve
+    ports:
+      - "4318:4318"
+      - "8080:8080"
+      - "4173:4173"
     volumes:
       - obsurve-data:/data
     environment:
       - NODE_ENV=production
       - OBSURVE_DB_PATH=/data/obsurve.db
-    command: demo
-    restart: unless-stopped
 
 volumes:
   obsurve-data:

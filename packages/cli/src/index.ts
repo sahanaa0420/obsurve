@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import { demoCommand } from './commands/demo';
-import { diffCommand } from './commands/diff';
-import { incidentCommand } from './commands/incident';
-import { agentCommand } from './commands/agent';
-import { firewallCommand } from './commands/firewall';
-import { uiCommand } from './commands/ui';
-import { serveCommand } from './commands/serve';
-import { snapshotCommand, logCommand, policyCommand } from './commands/snapshot';
+import { demoCommand } from './commands/demo.js';
+import { diffCommand } from './commands/diff.js';
+import { incidentCommand } from './commands/incident.js';
+import { agentCommand } from './commands/agent.js';
+import { firewallCommand } from './commands/firewall.js';
+import { uiCommand } from './commands/ui.js';
+import { serveCommand } from './commands/serve.js';
+import { snapshotCommand, logCommand, policyCommand } from './commands/snapshot.js';
 
 const program = new Command();
 

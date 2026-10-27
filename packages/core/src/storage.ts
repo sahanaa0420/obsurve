@@ -191,6 +191,26 @@ export class Storage {
     return row ? JSON.parse(row.data) : null;
   }
 
+  listAgentTraces(limit: number = 100): AgentTrace[] {
+    const stmt = this.db.prepare(`
+      SELECT data FROM agent_traces
+      ORDER BY timestamp DESC
+      LIMIT ?
+    `);
+    const rows = stmt.all(limit) as { data: string }[];
+    return rows.map(row => JSON.parse(row.data));
+  }
+
+  getCardinalityWarnings(): any[] {
+    // For now, return empty - will be populated from cardinality analysis
+    return [];
+  }
+
+  getMetricCardinality(): any[] {
+    // For now, return empty - will be populated from cardinality analysis
+    return [];
+  }
+
   saveCardinalityReport(report: CardinalityReport): void {
     const stmt = this.db.prepare(`
       INSERT INTO cardinality_reports (id, timestamp, data)

@@ -11,6 +11,7 @@ COPY tsconfig.json ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/cli/package.json ./packages/cli/
 COPY packages/demo/package.json ./packages/demo/
+COPY packages/web/package.json ./packages/web/
 COPY packages/plugins/cache-detector/package.json ./packages/plugins/cache-detector/
 
 # Install dependencies
@@ -20,6 +21,7 @@ RUN npm ci
 COPY packages/core ./packages/core
 COPY packages/cli ./packages/cli
 COPY packages/demo ./packages/demo
+COPY packages/web ./packages/web
 COPY packages/plugins ./packages/plugins
 
 # Build
@@ -37,6 +39,7 @@ COPY tsconfig.json ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/cli/package.json ./packages/cli/
 COPY packages/demo/package.json ./packages/demo/
+COPY packages/web/package.json ./packages/web/
 COPY packages/plugins/cache-detector/package.json ./packages/plugins/cache-detector/
 
 RUN npm ci --production
@@ -45,14 +48,17 @@ RUN npm ci --production
 COPY --from=builder /app/packages/core/dist ./packages/core/dist
 COPY --from=builder /app/packages/cli/dist ./packages/cli/dist
 COPY --from=builder /app/packages/demo/dist ./packages/demo/dist
+COPY --from=builder /app/packages/web/dist ./packages/web/dist
 COPY --from=builder /app/packages/plugins/cache-detector/dist ./packages/plugins/cache-detector/dist
 
 # Create data directory
 RUN mkdir -p /data
 
-# Expose port for future API server
-EXPOSE 8080
+# Set environment variable
+ENV OBSURVE_DB_PATH=/data/obsurve.db
 
-# Run CLI
-ENTRYPOINT ["node", "packages/cli/dist/index.js"]
-CMD ["--help"]
+# Expose ports
+EXPOSE 4318 8080 4173
+
+# Run serve command by default
+CMD ["node", "packages/cli/dist/index.js", "serve"]
