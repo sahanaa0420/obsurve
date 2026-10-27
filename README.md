@@ -193,6 +193,12 @@ npm install -g obsurve
 
 # Or run directly with npx
 npx obsurve demo
+
+# Start OTLP receiver
+npx obsurve serve
+
+# Launch web UI
+npx obsurve ui
 ```
 
 ### From Source
@@ -213,6 +219,57 @@ npm run demo
 
 # Run tests
 npm test
+```
+
+## New in v0.3
+
+### 🎨 Web Timeline UI
+
+Beautiful, polished dashboard for visualizing all obsurve features:
+
+```bash
+loop ui
+# Opens at http://localhost:4173
+```
+
+- **Timeline page**: Production snapshots with visual diffs
+- **Incidents page**: Causal chain visualization and hypothesis tournament results
+- **Agent Traces page**: Flight recorder with loop detection and cost analysis
+- **Firewall page**: Cardinality warnings and PII detection
+
+### 🔌 OTLP Receiver
+
+Real OpenTelemetry ingestion feeding the core engine:
+
+```bash
+loop serve
+# Listens on http://localhost:4318
+```
+
+Supports:
+- **OTLP/HTTP traces** with GenAI semantic conventions
+- **OTLP/HTTP metrics** with automatic cardinality analysis
+- **OTLP/HTTP logs** with severity parsing
+- Automatic agent trace detection from GenAI spans
+- Token counting and cost calculation
+
+Configure your app:
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+```
+
+### 📝 Additional CLI Commands
+
+```bash
+# Manage production snapshots
+loop snapshot create
+loop snapshot list
+loop log  # Show production timeline
+
+# Manage firewall policies
+loop firewall:policy list
+loop firewall:policy add <file>
 ```
 
 ## Installation

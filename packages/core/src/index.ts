@@ -6,3 +6,5 @@ export * from './hypothesis';
 export * from './loop-detector';
 export * from './firewall';
 export * from './plugin';
+export * from './otlp-receiver';
+export * from './migrations';

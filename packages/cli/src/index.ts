@@ -5,6 +5,9 @@ import { diffCommand } from './commands/diff';
 import { incidentCommand } from './commands/incident';
 import { agentCommand } from './commands/agent';
 import { firewallCommand } from './commands/firewall';
+import { uiCommand } from './commands/ui';
+import { serveCommand } from './commands/serve';
+import { snapshotCommand, logCommand, policyCommand } from './commands/snapshot';
 
 const program = new Command();
 
@@ -17,6 +20,26 @@ program
   .command('demo')
   .description('Run synthetic demo scenario')
   .action(demoCommand);
+
+program
+  .command('serve')
+  .description('Start OTLP receiver server')
+  .action(serveCommand);
+
+program
+  .command('ui')
+  .description('Start web UI dashboard')
+  .action(uiCommand);
+
+program
+  .command('snapshot <action>')
+  .description('Manage production snapshots (create|list)')
+  .action(snapshotCommand);
+
+program
+  .command('log')
+  .description('Show production timeline')
+  .action(logCommand);
 
 program
   .command('diff <snapshot-a> <snapshot-b>')
@@ -49,5 +72,10 @@ program
   .command('firewall:analyze')
   .description('Analyze telemetry for cardinality issues')
   .action(() => firewallCommand('analyze'));
+
+program
+  .command('firewall:policy <action>')
+  .description('Manage firewall policies (list|add)')
+  .action(policyCommand);
 
 program.parse(process.argv);

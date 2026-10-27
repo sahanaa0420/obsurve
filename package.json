@@ -3,10 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "workspaces": [
-    "packages/core",
-    "packages/cli",
-    "packages/demo",
-    "packages/plugins/*"
+    "packages/*"
   ],
   "packageManager": "npm@10.9.9",
   "scripts": {
