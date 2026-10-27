@@ -1,0 +1,17 @@
+version: '3.8'
+
+services:
+  obsurve:
+    build: .
+    container_name: obsurve
+    volumes:
+      - obsurve-data:/data
+    environment:
+      - NODE_ENV=production
+      - OBSURVE_DB_PATH=/data/obsurve.db
+    command: demo
+    restart: unless-stopped
+
+volumes:
+  obsurve-data:
+    driver: local

@@ -174,9 +174,48 @@ Intercept telemetry before storage, predict series explosion, flag PII (emails, 
 
 ## Quick Start
 
-### Installation
+### Using Docker (Recommended)
 
 ```bash
+# Run the demo
+docker-compose up
+
+# Or build and run manually
+docker build -t obsurve .
+docker run obsurve demo
+```
+
+### Using npm
+
+```bash
+# Install globally
+npm install -g obsurve
+
+# Or run directly with npx
+npx obsurve demo
+```
+
+### From Source
+
+```bash
+# Clone repository
+git clone https://github.com/yourusername/obsurve.git
+cd obsurve
+
+# Install dependencies
+npm install
+
+# Build packages
+npm run build
+
+# Run demo
+npm run demo
+
+# Run tests
+npm test
+```
+
+## Installation
 npm install -g obsurve
 # or
 npx obsurve demo
