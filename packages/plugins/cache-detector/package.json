@@ -1,0 +1,17 @@
+{
+  "name": "@obsurve/plugin-cache-detector",
+  "version": "1.0.0",
+  "description": "Cache anomaly detection and hypothesis generation plugin",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc --build",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@obsurve/core": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.0"
+  }
+}
