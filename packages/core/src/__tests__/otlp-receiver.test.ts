@@ -245,6 +245,59 @@ describe('OTLPReceiver', () => {
         }
       });
 
+      it('accepts lowercase "bearer"', async () => {
+        const secured = new OTLPReceiver(storage, 0, { quiet: true, token: 's3cret' });
+        await secured.start();
+        try {
+          expect((await post(`http://127.0.0.1:${secured.getPort()}`, traceBody('1'), { Authorization: 'bearer s3cret' })).status).toBe(200);
+        } finally {
+          await secured.stop();
+        }
+      });
+
+      it('stores the valid spans of an export that also carries non-finite times or a non-string parent id', async () => {
+        await receiver.start();
+        const body: any = traceBody('1');
+        const bad = (spanId: string, start: string, end: string, extra = {}) =>
+          ({ traceId: 't9', spanId, name: 'bad', kind: 1, startTimeUnixNano: start, endTimeUnixNano: end, ...extra });
+        body.resourceSpans[0].scopeSpans[0].spans.push(
+          bad('nan', 'NaN', 'NaN'), bad('neg', nanos(T), '-Infinity'), bad('big', '1e400', nanos(T)),
+          bad('obj', nanos(T), nanos(T + 1), { parentSpanId: {} }));
+        expect((await post(`http://127.0.0.1:${receiver.getPort()}`, body)).status).toBe(200);
+        expect(storage.getTraceSpans(['t1'])).toHaveLength(2);
+        const spans = storage.getTraceSpans(['t9']);
+        expect(spans.map((s) => s.spanId).sort()).toEqual(['big', 'nan', 'neg', 'obj']);
+        for (const s of spans) expect([s.startMs, s.endMs, s.durationMs].every(Number.isFinite)).toBe(true);
+        expect(spans.find((s) => s.spanId === 'neg')).toMatchObject({ startMs: T, endMs: T, durationMs: 0 });
+        expect(spans.find((s) => s.spanId === 'obj')!.parentSpanId).toBeUndefined();
+      });
+
+      it('skips truthy non-array containers and over-deep attribute values instead of failing the export', async () => {
+        await receiver.start();
+        const base = `http://127.0.0.1:${receiver.getPort()}`;
+        const send = (path: string, body: unknown) => fetch(`${base}${path}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+        // 20,000 levels: built as text because JSON.stringify itself would overflow the stack
+        const deep = '{"arrayValue":{"values":['.repeat(20_000) + '{"stringValue":"x"}' + ']}}'.repeat(20_000);
+        const odd = (spanId: string, attributes: unknown, extra = {}) =>
+          ({ traceId: 't8', spanId, name: 'x', kind: 1, startTimeUnixNano: nanos(T), endTimeUnixNano: nanos(T + 1), attributes, ...extra });
+        const traces = { resourceSpans: [
+          { scopeSpans: { a: 1 } }, { scopeSpans: [{ spans: 5 }] },
+          { scopeSpans: [{ spans: [
+            odd('a', [{ key: 'arr', value: { arrayValue: { values: 7 } } }, { key: 'kv', value: { kvlistValue: { values: {} } } }]),
+            odd('b', { not: 'an array' }, { events: 'x' }),
+            odd('c', [{ key: 'deep', value: 'DEEP' }]),
+          ] }] },
+          ...traceBody('1').resourceSpans,
+        ] };
+        expect((await send('/v1/traces', JSON.stringify(traces).replace('"DEEP"', deep))).status).toBe(200);
+        expect(storage.getTraceSpans(['t1'])).toHaveLength(2);
+        expect(storage.getTraceSpans(['t8']).map((s) => s.spanId).sort()).toEqual(['a', 'b', 'c']);
+        expect((await send('/v1/metrics', { resourceMetrics: [{ scopeMetrics: 3 }, { scopeMetrics: [{ metrics: {} }] },
+          { scopeMetrics: [{ metrics: [{ name: 'g', gauge: { dataPoints: 'x' } }] }] }] })).status).toBe(200);
+        expect((await send('/v1/logs', { resourceLogs: [{ scopeLogs: true }, { scopeLogs: [{ logRecords: {} }] }] })).status).toBe(200);
+      });
+
       it('POST /v1/traces stores the same rows as ingestTraces', async () => {
         await receiver.start();
         const base = `http://127.0.0.1:${receiver.getPort()}`;

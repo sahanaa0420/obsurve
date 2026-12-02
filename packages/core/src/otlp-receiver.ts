@@ -1,6 +1,6 @@
 import express, { NextFunction, Request, Response } from 'express';
 import { randomUUID } from 'crypto';
-import { safeEqual } from './auth';
+import { authMiddleware } from './auth';
 import { Storage } from './storage';
 import { Signal, AgentTrace, AgentSpan, SpanRow } from './types';
 import { cleanResource, entryEndpoint, isEntrySpan, resourceIdentity, spanCategory } from './span-meta';
@@ -111,21 +111,27 @@ function toNumber(value: number | string | undefined): number | undefined {
   return Number.isNaN(n) && value !== 'NaN' ? undefined : n;
 }
 
+/** Finite, non-zero times only: "NaN", "-Infinity" or "1e400" count as missing, never as a time. */
 function nanosToMillis(nanos: string | number | undefined): number | undefined {
   const n = toNumber(nanos);
-  return n === undefined || n === 0 ? undefined : n / 1e6;
+  return n === undefined || n === 0 || !Number.isFinite(n) ? undefined : n / 1e6;
 }
 
-function anyValueToJs(v: OTLPAnyValue | undefined): unknown {
-  if (!v) return undefined;
+/** An untrusted repeated field: anything but an array (e.g. `{}` or `5`) is treated as empty. */
+const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+
+const MAX_VALUE_DEPTH = 32; // nested array/kvlist values deeper than this are dropped (no unbounded recursion)
+
+function anyValueToJs(v: OTLPAnyValue | undefined, depth = 0): unknown {
+  if (!v || depth > MAX_VALUE_DEPTH) return undefined;
   if (v.stringValue !== undefined) return v.stringValue;
   if (v.boolValue !== undefined) return v.boolValue;
   if (v.intValue !== undefined) return toNumber(v.intValue);
   if (v.doubleValue !== undefined) return toNumber(v.doubleValue);
-  if (v.arrayValue) return (v.arrayValue.values || []).map(anyValueToJs);
+  if (v.arrayValue) return list(v.arrayValue.values).map((x) => anyValueToJs(x, depth + 1));
   if (v.kvlistValue) {
     const obj: Record<string, unknown> = Object.create(null);
-    for (const kv of v.kvlistValue.values || []) obj[kv.key] = anyValueToJs(kv.value);
+    for (const kv of list(v.kvlistValue.values)) if (typeof kv?.key === 'string') obj[kv.key] = anyValueToJs(kv.value, depth + 1);
     return obj;
   }
   if (v.bytesValue !== undefined) return v.bytesValue;
@@ -152,14 +158,8 @@ export class OTLPReceiver {
     this.host = options.host ?? '127.0.0.1';
     this.app = express();
 
-    const token = options.token;
-    if (token) {
-      this.app.use('/v1', (req: Request, res: Response, next: NextFunction) => {
-        const m = /^Bearer (.*)$/.exec(req.get('authorization') || '');
-        if (!m || !safeEqual(m[1], token)) return res.status(401).json({ error: 'Unauthorized' });
-        next();
-      });
-    }
+    // OTLP exporters send `Authorization: Bearer <token>` (scheme case-insensitive, as on the API)
+    if (options.token) this.app.use('/v1', authMiddleware(options.token, false));
 
     // body-parser transparently inflates Content-Encoding: gzip/deflate/br-less bodies for both parsers
     this.app.use(express.raw({ type: ['application/x-protobuf', 'application/protobuf'], limit: '50mb' }));
@@ -245,13 +245,13 @@ export class OTLPReceiver {
     const flags = new Map<string, { service: string; environment: string; version: string; key: string; variant: string; count: number }>();
     const now = Date.now();
 
-    for (const resourceSpan of otlpTrace.resourceSpans || []) {
+    for (const resourceSpan of list(otlpTrace.resourceSpans)) {
       if (!resourceSpan || typeof resourceSpan !== 'object') continue;
       const resourceAttrs = this.parseAttributes(resourceSpan.resource?.attributes);
       const id = resourceIdentity(resourceAttrs);
-      for (const scopeSpan of resourceSpan.scopeSpans || []) {
+      for (const scopeSpan of list(resourceSpan.scopeSpans)) {
         if (!scopeSpan || typeof scopeSpan !== 'object') continue;
-        for (const span of scopeSpan.spans || []) {
+        for (const span of list(scopeSpan.spans)) {
           if (!span || typeof span.traceId !== 'string' || !span.traceId || typeof span.spanId !== 'string' || !span.spanId) continue;
           if (!byTrace.has(span.traceId)) byTrace.set(span.traceId, []);
           byTrace.get(span.traceId)!.push({ span, resourceAttrs });
@@ -261,11 +261,11 @@ export class OTLPReceiver {
           const startMs = start ?? now;
           const endMs = start === undefined ? now : (end ?? start);
           const kind = Number(span.kind) || 0;
-          const parentSpanId = span.parentSpanId || undefined;
+          const parentSpanId = typeof span.parentSpanId === 'string' && span.parentSpanId ? span.parentSpanId : undefined;
           const attrs = this.parseAttributes(span.attributes);
           const name = String(span.name ?? '');
           const entry = isEntrySpan(parentSpanId, kind);
-          const events = (Array.isArray(span.events) ? span.events : []).filter((e: any) => e && typeof e === 'object').map((e: any) => ({
+          const events = list(span.events).filter((e: any) => e && typeof e === 'object').map((e: any) => ({
             name: String(e?.name ?? ''),
             timestamp: nanosToMillis(e?.timeUnixNano),
             attributes: this.parseAttributes(e?.attributes),
@@ -337,7 +337,7 @@ export class OTLPReceiver {
       const start = nanosToMillis(span.startTimeUnixNano) ?? 0;
       spansById.set(span.spanId, {
         spanId: span.spanId,
-        parentSpanId: span.parentSpanId || undefined,
+        parentSpanId: typeof span.parentSpanId === 'string' && span.parentSpanId ? span.parentSpanId : undefined,
         name: span.name,
         type: this.inferSpanType(span.name, attrs),
         startTime: start,
@@ -372,12 +372,6 @@ export class OTLPReceiver {
     // Same analysis `loop agent:analyze` performs, so stored and re-analysed numbers agree.
     this.loopDetector.calculateMetrics(agentTrace, this.pricing);
     this.storage.saveAgentTrace(agentTrace);
-  }
-
-  private durationMs(span: { startTimeUnixNano: string; endTimeUnixNano: string }): number {
-    const start = nanosToMillis(span.startTimeUnixNano);
-    const end = nanosToMillis(span.endTimeUnixNano);
-    return start !== undefined && end !== undefined ? Math.max(0, end - start) : 0;
   }
 
   private inferSpanType(name: string, attrs: Record<string, any>): AgentSpan['type'] {
@@ -435,17 +429,16 @@ export class OTLPReceiver {
 
   private async processMetrics(otlpMetric: OTLPMetric) {
     this.refreshPolicies();
-    for (const resourceMetric of otlpMetric.resourceMetrics || []) {
+    for (const resourceMetric of list(otlpMetric.resourceMetrics)) {
       if (!resourceMetric || typeof resourceMetric !== 'object') continue;
       const resourceAttrs = this.parseAttributes(resourceMetric.resource?.attributes);
 
-      for (const scopeMetric of resourceMetric.scopeMetrics || []) {
+      for (const scopeMetric of list(resourceMetric.scopeMetrics)) {
         if (!scopeMetric || typeof scopeMetric !== 'object') continue;
-        for (const metric of scopeMetric.metrics || []) {
+        for (const metric of list(scopeMetric.metrics)) {
           if (!metric || typeof metric !== 'object') continue;
           for (const kind of METRIC_KINDS) {
-            const points = (metric[kind]?.dataPoints || []) as Array<OTLPNumberPoint & OTLPDistributionPoint>;
-            for (const point of Array.isArray(points) ? points : []) {
+            for (const point of list(metric[kind]?.dataPoints) as Array<OTLPNumberPoint & OTLPDistributionPoint>) {
               if (!point || typeof point !== 'object') continue;
               const timestamp = nanosToMillis(point.timeUnixNano) ?? Date.now();
               const attributes = this.applyFirewall(metric.name, this.parseAttributes(point.attributes), timestamp);
@@ -481,13 +474,13 @@ export class OTLPReceiver {
 
   private async processLogs(otlpLog: OTLPLog) {
     this.refreshPolicies();
-    for (const resourceLog of otlpLog.resourceLogs || []) {
+    for (const resourceLog of list(otlpLog.resourceLogs)) {
       if (!resourceLog || typeof resourceLog !== 'object') continue;
       const resourceAttrs = this.parseAttributes(resourceLog.resource?.attributes);
 
-      for (const scopeLog of resourceLog.scopeLogs || []) {
+      for (const scopeLog of list(resourceLog.scopeLogs)) {
         if (!scopeLog || typeof scopeLog !== 'object') continue;
-        for (const logRecord of scopeLog.logRecords || []) {
+        for (const logRecord of list(scopeLog.logRecords)) {
           if (!logRecord || typeof logRecord !== 'object') continue;
           const timestamp = nanosToMillis(logRecord.timeUnixNano) ?? Date.now();
           const attributes = this.applyFirewall(
@@ -519,7 +512,7 @@ export class OTLPReceiver {
 
   private parseAttributes(attributes: OTLPKeyValue[] | undefined): Record<string, any> {
     const result: Record<string, any> = Object.create(null);
-    for (const attr of Array.isArray(attributes) ? attributes : []) {
+    for (const attr of list(attributes)) {
       if (typeof attr?.key !== 'string') continue;
       result[attr.key] = anyValueToJs(attr.value);
     }
