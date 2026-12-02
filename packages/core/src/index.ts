@@ -10,3 +10,4 @@ export * from './api';
 export * from './policy';
 export * from './stats';
 export * from './random';
+export * from './detect';
