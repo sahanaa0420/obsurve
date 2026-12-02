@@ -1,5 +1,5 @@
 import type { Storage } from './storage';
-import { Analysis, Change, Finding, FindingKind, OpStats, Rejection, RequestRow, SideSummary } from './types';
+import { Analysis, Change, Finding, FindingKind, OpStats, RegressionCheck, Rejection, RequestRow, SideSummary } from './types';
 import { mean, quantile, twoProportionGreaterP } from './stats';
 import { checkRegression, DETECTION } from './detect';
 import { cleanResource } from './span-meta';
@@ -63,15 +63,16 @@ function side(version: string, rows: RequestRow[]): SideSummary {
   return {
     version, requests: rows.length, p50: quantile(d, 0.5), p95: quantile(d, 0.95), p99: quantile(d, 0.99), meanMs: mean(d),
     errorRate: rows.length ? errorCount(rows) / rows.length : 0,
-    perMinute: rows.length / Math.max(1, (toMs - fromMs) / 60_000), fromMs, toMs,
+    // floor of 1 s: a capped side of a busy endpoint spans seconds, and its true rate must survive
+    perMinute: rows.length / Math.max((toMs - fromMs) / 60_000, 1 / 60), fromMs, toMs,
   };
 }
 
 /** x / y, or NaN (fails every threshold) when the baseline has nothing to compare against. */
 const ratio = (x: number, y: number) => (y > 0 ? x / y : NaN);
 
-function kindOf(op: string, b: OpStats, c: OpStats): FindingKind {
-  if (op.startsWith('self:')) return 'self_time';
+function kindOf(op: string, endpoint: string, b: OpStats, c: OpStats): FindingKind {
+  if (op === `self:${endpoint}`) return 'self_time';
   if (b.presence <= 0.05 && c.presence >= 0.5) return 'new_operation';
   if (b.presence >= 0.5 && c.presence <= 0.05) return 'removed_operation';
   const perCall = ratio(c.perCallMs, b.perCallMs);
@@ -100,8 +101,7 @@ const statsOf = (s: (OpStats & { category: string }) | undefined): OpStats => {
 };
 const callsOf = (r: RequestRow, op: string) => (r.profile && Object.hasOwn(r.profile, op) ? r.profile[op][1] : 0);
 
-// ponytail: cpu/memory metrics are matched by name and read as utilization; values left outside 0–1 after
-// percentage scaling (bytes, seconds) are dropped. Match `*.utilization` names or units if that proves too loose.
+// Utilization metrics may be fractions or percentages; anything still outside 0–1 after scaling is not utilization.
 const utilization = (xs: number[] = []) => xs.map((v) => (v > 1 && v <= 100 ? v / 100 : v)).filter((v) => v >= 0 && v <= 1);
 
 const text = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
@@ -139,7 +139,7 @@ export function compareRequests(input: CompareInput): Analysis {
   const ops = [...new Set([...Object.keys(B), ...Object.keys(C)])]
     .map((op) => {
       const b = statsOf(B[op]), c = statsOf(C[op]);
-      return { op, b, c, kind: kindOf(op, b, c), category: (C[op] ?? B[op]).category, delta: c.meanCriticalMs - b.meanCriticalMs };
+      return { op, b, c, kind: kindOf(op, input.endpoint, b, c), category: (C[op] ?? B[op]).category, delta: c.meanCriticalMs - b.meanCriticalMs };
     })
     // Review Focus 4: only the 200 ops that moved most are examined; the rest stay in otherMs
     .sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta))
@@ -159,7 +159,7 @@ export function compareRequests(input: CompareInput): Analysis {
 
   const latency = ops
     .filter((o) => (o.delta > 0 && o.delta >= (totalDeltaMs > 0 ? 0.02 * totalDeltaMs : 5))
-      || (o.kind === 'removed_operation' && Math.abs(o.delta) >= 0.02 * Math.abs(totalDeltaMs)))
+      || (o.kind === 'removed_operation' && Math.abs(o.delta) >= Math.max(5, 0.02 * Math.abs(totalDeltaMs))))
     .map((o) => finding(o, o.kind))
     .sort((x, y) => y.impactMs - x.impactMs);
   const explainedMs = latency.reduce((s, f) => s + Math.max(0, f.impactMs), 0);
@@ -170,8 +170,11 @@ export function compareRequests(input: CompareInput): Analysis {
   const errors = ops
     .filter((o) => {
       const bCalls = Math.round(o.b.callsPerRequest * nb), cCalls = Math.round(o.c.callsPerRequest * nc);
-      return cCalls >= 20 && rise(o) >= DETECTION.errorRise && twoProportionGreaterP(
-        Math.round(o.b.errorRate * bCalls), bCalls, Math.round(o.c.errorRate * cCalls), cCalls) < DETECTION.alpha;
+      const cErrors = Math.round(o.c.errorRate * cCalls);
+      if (cCalls < 20 || rise(o) < DETECTION.errorRise) return false;
+      // a brand-new op has no baseline rate to test against: require a handful of errors instead
+      if (bCalls === 0) return cErrors >= 5;
+      return twoProportionGreaterP(Math.round(o.b.errorRate * bCalls), bCalls, cErrors, cCalls) < DETECTION.alpha;
     })
     .sort((x, y) => rise(y) - rise(x))
     .map((o) => finding(o, 'new_errors'));
@@ -180,14 +183,17 @@ export function compareRequests(input: CompareInput): Analysis {
   const regressed = check.latencyRegressed;
   if (regressed) {
     for (const f of latency) {
-      if (f.kind !== 'more_calls') continue;
+      // only when per-call latency really held steady, else the reason contradicts itself
+      if (f.kind !== 'more_calls' || Math.abs(f.candidate.perCallMs / f.baseline.perCallMs - 1) > 0.1) continue;
       rejected.push({
         claim: `${f.op} got slower`,
         reason: `each call takes ${formatMs(f.baseline.perCallMs)} vs ${formatMs(f.candidate.perCallMs)}; only the number of calls changed (${f.baseline.callsPerRequest.toFixed(1)}× → ${f.candidate.callsPerRequest.toFixed(1)}×)`,
       });
     }
   }
-  const traffic = ratio(candidate.perMinute, baseline.perMinute);
+  // sides spanning under a minute (capped busy endpoints) give rates too noisy to rule traffic in or out
+  const spansMinute = (s: SideSummary) => s.toMs - s.fromMs >= 60_000;
+  const traffic = spansMinute(baseline) && spansMinute(candidate) ? ratio(candidate.perMinute, baseline.perMinute) : NaN;
   const bpm = Math.round(baseline.perMinute), cpm = Math.round(candidate.perMinute);
   if (regressed && traffic >= 0.8 && traffic <= 1.25) rejected.push({ claim: 'More traffic', reason: `${bpm} vs ${cpm} requests/min` });
   if (traffic > 1.5) notes.push(`Traffic rose ${traffic.toFixed(1)}× (${bpm} → ${cpm} requests/min); load may contribute.`);
@@ -215,6 +221,8 @@ export function compareRequests(input: CompareInput): Analysis {
   };
 }
 
+const p95Ratio = (c: RegressionCheck) => c.candidateP95 / Math.max(c.baselineP95, 1);
+
 function mostCommon(xs: string[]): string | undefined {
   const counts = new Map<string, number>();
   let best: string | undefined;
@@ -238,15 +246,18 @@ export function loadComparison(storage: Storage, q: CompareQuery): Analysis {
 
   const finish = (endpoint: string, labels: [string, string], versions: [string, string], baseline: RequestRow[], candidate: RequestRow[]) => {
     const [bFrom, bTo] = startRange(baseline), [cFrom, cTo] = startRange(candidate);
+    // the baseline window ends before the candidate's first request, so overlapping versions (canary) never
+    // average the same samples on both sides; empty → no values → no rejection and no note
+    const bEnd = Math.min(bTo, cFrom - 1);
     const metrics = (re: RegExp): [number[], number[]] =>
-      [storage.metricValues(service, re, bFrom, bTo), storage.metricValues(service, re, cFrom, cTo)];
+      [bEnd < bFrom ? [] : storage.metricValues(service, re, bFrom, bEnd), storage.metricValues(service, re, cFrom, cTo)];
     const resource = (v: string) => storage.getDeploy(service, environment, v)?.resource;
     return compareRequests({
       service, environment, endpoint, baselineVersion: labels[0], candidateVersion: labels[1], baseline, candidate,
       baselineResource: resource(versions[0]), candidateResource: resource(versions[1]),
       baselineFlags: storage.flagVariants(service, environment, versions[0]),
       candidateFlags: storage.flagVariants(service, environment, versions[1]),
-      cpu: metrics(/cpu/i), memory: metrics(/memory|mem\./i), minRequests,
+      cpu: metrics(/cpu.*utilization/i), memory: metrics(/mem(ory)?.*utilization/i), minRequests,
     });
   };
 
@@ -258,7 +269,8 @@ export function loadComparison(storage: Storage, q: CompareQuery): Analysis {
     const B = q.baseline ?? deployC?.baselineVersion;
     if (!B) throw new Error(`No baseline version yet for ${service} ${C}`);
     const endpoint = q.endpoint
-      ?? storage.listDeployChecks(service, environment, C).find((c) => c.status === 'regressed')?.endpoint
+      ?? storage.listDeployChecks(service, environment, C).filter((c) => c.status === 'regressed')
+        .sort((x, y) => p95Ratio(y.check) - p95Ratio(x.check))[0]?.endpoint
       ?? storage.endpointsFor(service, environment, C)[0]?.endpoint;
     if (endpoint === undefined) throw notEnough(0, C);
     const candidate = rows(endpoint, { version: C });

@@ -4,6 +4,7 @@ import { syntheticTraces, SyntheticVersion } from '../synthetic';
 import { profileSettled } from '../profile';
 import { compareRequests, loadComparison, CompareInput } from '../compare';
 import { formatMs, formatPct } from '../report';
+import { checkRegression } from '../detect';
 import { OpStatsTuple, Profile, RequestRow } from '../types';
 
 const T0 = 1_700_000_000_000, HOUR = 3_600_000;
@@ -45,12 +46,13 @@ const compare = (baseline: RequestRow[], candidate: RequestRow[], extra: Partial
   baseline, candidate, ...extra,
 });
 
-/** Hand-built request: duration is the sum of critical ms, one request per second. */
-const req = (i: number, profile: Profile): RequestRow => ({
+/** Hand-built request: duration is the sum of critical ms, one request every `stepMs`. */
+const req = (i: number, profile: Profile, stepMs = 1000): RequestRow => ({
   traceId: `t${i}`, spanId: 's', service: 'checkout', environment: 'default', version: 'x', endpoint: 'POST /checkout',
-  startMs: T0 + i * 1000, durationMs: Object.values(profile).reduce((s, o) => s + o[0], 0), isError: false, profile,
+  startMs: T0 + i * stepMs, durationMs: Object.values(profile).reduce((s, o) => s + o[0], 0), isError: false, profile,
 });
-const many = (mk: (i: number) => Record<string, OpStatsTuple>, n = 100) => Array.from({ length: n }, (_, i) => req(i, mk(i)));
+const many = (mk: (i: number) => Record<string, OpStatsTuple>, n = 100, stepMs = 1000) =>
+  Array.from({ length: n }, (_, i) => req(i, mk(i), stepMs));
 const self = (ms: number): OpStatsTuple => [ms, 1, ms, 0, 'internal'];
 
 it('explains a new redis call plus N+1 selects', async () => {
@@ -78,6 +80,37 @@ it('flags a slower dependency', () => {
   const f = compare(b, c).findings[0];
   expect(f).toMatchObject({ kind: 'slower_calls', op: 'GET /prices', impactMs: 80 });
   expect(f.summary).toBe('each call 40ms → 120ms (3.0×)');
+});
+
+it('does not judge traffic from capped sides spanning under a minute', () => {
+  // the 2,000 newest requests of a busy endpoint: true 3,000/min vs 12,000/min
+  const b = many((i) => ({ 'self:POST /checkout': self(15 + (i % 5)) }), 2000, 20);
+  const c = many((i) => ({ 'self:POST /checkout': self(45 + (i % 5)) }), 2000, 5);
+  const a = compare(b, c);
+  expect(a.check.latencyRegressed).toBe(true);
+  expect(a.baseline.perMinute).toBeCloseTo(3000, -1);
+  expect(a.candidate.perMinute).toBeCloseTo(12000, -2);
+  expect(a.rejected.map((r) => r.claim)).not.toContain('More traffic');
+  expect(a.notes.filter((n) => n.startsWith('Traffic'))).toEqual([]);
+});
+
+it('does not claim per-call latency held when it moved more than 10%', () => {
+  const b = many((i) => ({ 'self:POST /checkout': self(15 + (i % 5)), 'SELECT carts': [40, 1, 40, 0, 'postgresql'] }));
+  const c = many((i) => ({ 'self:POST /checkout': self(15 + (i % 5)), 'SELECT carts': [150, 3, 150, 0, 'postgresql'] }));
+  const a = compare(b, c);
+  expect(a.check.latencyRegressed).toBe(true);
+  expect(a.findings[0]).toMatchObject({ op: 'SELECT carts', kind: 'more_calls' }); // 40ms → 50ms per call
+  expect(a.rejected.map((r) => r.claim)).not.toContain('SELECT carts got slower');
+});
+
+it('ignores look-alikes: a span named self:… and a zero-impact removed op', () => {
+  const named = compare(many(() => ({ 'self:POST /checkout': self(15) })),
+    many(() => ({ 'self:POST /checkout': self(15), 'self:warmup': [10, 1, 10, 0, 'internal'] })));
+  expect(named.findings.map((f) => [f.op, f.kind])).toEqual([['self:warmup', 'new_operation']]);
+  const noop = compare(many(() => ({ 'self:POST /checkout': self(15), 'GET /noop': [0, 1, 0.3, 0, 'http'] })),
+    many(() => ({ 'self:POST /checkout': self(15) })));
+  expect(noop.totalDeltaMs).toBe(0);
+  expect(noop.findings).toEqual([]);
 });
 
 it('lists a removed operation as time saved', () => {
@@ -108,6 +141,17 @@ it('reports new errors', async () => {
   // request error rate is flat, but call errors rose, so errors are not "ruled out" for the latency rise
   expect(a.check.latencyRegressed).toBe(true);
   expect(a.rejected.map((r) => r.claim)).not.toContain('Errors or timeouts');
+});
+
+it('reports errors on a brand-new op', () => {
+  const b = many(() => ({ 'self:POST /checkout': self(15) }));
+  const c = many((i) => ({
+    'self:POST /checkout': self(15),
+    'GET /fraud': [5, 1, 5, i % 4 === 0 ? 1 : 0, 'http'], // 25 errors in 100 calls
+    'GET /rare': [5, 1, 5, i < 4 ? 1 : 0, 'http'], // 4 errors: too few to call
+  }));
+  const errors = compare(b, c).findings.filter((f) => f.kind === 'new_errors');
+  expect(errors.map((f) => [f.op, f.summary])).toEqual([['GET /fraud', 'errors 0.00% → 25.0% of calls']]);
 });
 
 it('diffs resource attributes and flags', () => {
@@ -144,6 +188,8 @@ it('folds ops beyond 200 into other (Review Focus 4)', () => {
   // self time takes one of the 200 slots (largest |delta|) but is negative, so 199 ops are listed: the largest ones
   expect(a.findings).toHaveLength(199);
   expect(a.findings.every((f) => Number(f.op.split('/').pop()) < 199)).toBe(true);
+  expect(a.explainedMs).toBe(39_999); // 300 + 299 + … + 102
+  expect(a.otherMs).toBe(-39_899); // 100 − 39,999: the self drop and the 101 folded ops
   expect(a.explainedMs + a.otherMs).toBeCloseTo(a.totalDeltaMs, 6);
 });
 
@@ -158,6 +204,13 @@ describe('loadComparison', () => {
     profileSettled(t.storage, T0 + 3 * HOUR, 20_000);
     expect(() => loadComparison(t.storage, { service: 'checkout' })).toThrow('No baseline version yet for checkout 817');
     t.storage.setBaselineVersion('checkout', 'default', '817', '816');
+    // several regressed endpoints: the worst p95 ratio wins, not the alphabetically first
+    const regressed = (endpoint: string, baselineP95: number, candidateP95: number) => t.storage.saveDeployCheck({
+      service: 'checkout', environment: 'default', version: '817', endpoint, status: 'regressed', checkedMs: T0,
+      check: { ...checkRegression({ durations: [], errors: 0 }, { durations: [], errors: 0 }), status: 'regressed', baselineP95, candidateP95 },
+    });
+    regressed('GET /aaa', 100, 120);
+    regressed('POST /checkout', 60, 900);
     expect(() => loadComparison(t.storage, { service: 'checkout', minRequests: 1000 }))
       .toThrow('Not enough requests: 300 on 817 (need 1000)');
     const a = loadComparison(t.storage, { service: 'checkout' });
@@ -166,6 +219,44 @@ describe('loadComparison', () => {
     expect(a.candidate.version).toBe('817');
     expect(a.findings[0].op).toBe('redis GET cart');
     expect(a.changes.flags).toEqual([{ key: 'experimental_cache', after: 'on' }]);
+  });
+
+  it('falls back to all baseline requests when the hour before the candidate has too few', async () => {
+    await ingest(v816, T0, 1);
+    await ingest(v817, T0 + 5 * HOUR, 2);
+    profileSettled(t.storage, T0 + 7 * HOUR, 20_000);
+    t.storage.setBaselineVersion('checkout', 'default', '817', '816');
+    expect(loadComparison(t.storage, { service: 'checkout' }).baseline).toMatchObject({ version: '816', requests: 300 });
+  });
+
+  const metric = (name: string, value: number, timestamp: number) => t.storage.saveSignal({
+    id: `${name}-${timestamp}`, timestamp, type: 'metric', source: 'otlp',
+    data: { name, value, resource: { 'service.name': 'checkout' } },
+  });
+
+  it('reads cpu/memory utilization metrics only', async () => {
+    for (let m = 0; m < 120; m++) {
+      metric('system.cpu.utilization', m < 60 ? 0.4 : 0.42, T0 + m * 60_000);
+      metric('process.cpu.time', m < 60 ? 3.5 : 90, T0 + m * 60_000); // seconds, not utilization
+    }
+    await ingest(v816, T0, 1);
+    await ingest(v817, T0 + HOUR, 2);
+    profileSettled(t.storage, T0 + 3 * HOUR, 20_000);
+    t.storage.setBaselineVersion('checkout', 'default', '817', '816');
+    const a = loadComparison(t.storage, { service: 'checkout' });
+    expect(a.rejected.find((r) => r.claim === 'CPU pressure')?.reason).toBe('average 40.0% vs 42.0%');
+    expect(a.notes.filter((n) => n.startsWith('CPU'))).toEqual([]);
+  });
+
+  it('draws no cpu/memory conclusion when the versions overlap (canary)', async () => {
+    for (let m = 0; m < 60; m++) metric('system.cpu.utilization', 0.4, T0 + m * 60_000);
+    await ingest(v816, T0, 1);
+    await ingest(v817, T0, 2); // both versions serve the same hour
+    profileSettled(t.storage, T0 + 3 * HOUR, 20_000);
+    const a = loadComparison(t.storage, { service: 'checkout', baseline: '816', candidate: '817' });
+    expect(a.check.latencyRegressed).toBe(true);
+    expect(a.rejected.map((r) => r.claim)).not.toContain('CPU pressure');
+    expect(a.notes.filter((n) => n.startsWith('CPU'))).toEqual([]);
   });
 
   it('since mode works for an unversioned service (Review Focus 3)', async () => {
