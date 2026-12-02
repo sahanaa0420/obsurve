@@ -1,9 +1,9 @@
-import { Analysis, CausalNode, Finding, Incident, IncidentSummary, OpStats, RegressionCheck, RequestRow } from './types';
+import { Analysis, CausalNode, Finding, Incident, IncidentStatus, IncidentSummary, OpStats, RegressionCheck, RequestRow } from './types';
 import { IncidentGenome } from './genome';
 import { isRecovered, toSample } from './detect';
 import { opStats } from './compare';
 import { quantile } from './stats';
-import { formatMs, formatPct } from './report';
+import { cleanText, formatMs, formatPct } from './report';
 
 const SAMPLE_CAP = 2000;
 
@@ -46,6 +46,26 @@ export function causalChain(a: Analysis): CausalNode[] {
 export function incidentSummary(i: Incident): IncidentSummary {
   const { id, title, timestamp, severity, status, service, environment, endpoint, baselineVersion, candidateVersion, similar } = i;
   return { id, title, timestamp, severity, status, service, environment, endpoint, baselineVersion, candidateVersion, similar };
+}
+
+export interface SimilarDetail {
+  id: string; similarity: number; service: string; endpoint: string; title: string; status: IncidentStatus; fixedIn?: string; lastNote?: string;
+}
+
+/** What each similar incident turned out to be: its service, status, the version that fixed it and the latest note. Unknown ids are skipped. */
+export function enrichSimilar(incident: Incident, lookup: (id: string) => Incident | null): SimilarDetail[] {
+  const out: SimilarDetail[] = [];
+  for (const s of incident.similar) {
+    const o = lookup(s.id);
+    if (!o) continue;
+    const note = o.notes?.length ? cleanText(o.notes[o.notes.length - 1].text) : undefined;
+    out.push({
+      id: cleanText(s.id), similarity: s.similarity, service: cleanText(o.service), endpoint: cleanText(o.endpoint), title: cleanText(o.title), status: o.status,
+      ...(o.verification?.status === 'fixed' ? { fixedIn: cleanText(o.verification.version) } : {}),
+      ...(note ? { lastNote: note } : {}),
+    });
+  }
+  return out;
 }
 
 export function buildIncident(args: {

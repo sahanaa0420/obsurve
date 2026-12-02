@@ -52,6 +52,12 @@ describe('report formatting', () => {
     expect(out).toContain('confirmed cause: redis GET cart');
     expect(out).not.toContain('\u001b');
   });
+  it('formatIncident prints similar incident details when given', () => {
+    const inc = { ...incident(), similar: [{ id: 'INC-0001', similarity: 0.9 }] };
+    expect(formatIncident(inc)).toContain('  INC-0001 (90% similar)\n');
+    const d = [{ id: 'INC-0001', similarity: 0.9, service: 'checkout', endpoint: 'POST /checkout', title: 't', status: 'fixed' as const, fixedIn: '818', lastNote: 'disabled cache' }];
+    expect(formatIncident(inc, d)).toContain('INC-0001 (90% similar) · checkout POST /checkout · fixed in 818 · note: "disabled cache"');
+  });
   it('formatStatus handles empty', () => {
     expect(formatStatus({ services: [], incidents: [] })).toContain('No services');
   });

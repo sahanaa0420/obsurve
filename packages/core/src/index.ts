@@ -20,3 +20,4 @@ export * from './report';
 export * from './incident';
 export * from './notify';
 export * from './watcher';
+export * from './demo-guard';

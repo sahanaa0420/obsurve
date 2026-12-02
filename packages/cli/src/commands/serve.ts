@@ -10,6 +10,8 @@ export interface ServeOptions {
   otlpPort?: string;
   apiPort?: string;
   host?: string;
+  /** false: never send webhooks (the demo serves fake data). */
+  webhooks?: false;
 }
 
 function parsePort(value: string | undefined, fallback: number, label: string): number {
@@ -36,7 +38,7 @@ export async function serveCommand(options: ServeOptions = {}) {
 
   const storage = new Storage(options.db || undefined);
   const receiver = new OTLPReceiver(storage, otlpPort, { token, host });
-  const watcherOpts = watcherOptionsFromEnv();
+  const watcherOpts = { ...watcherOptionsFromEnv(), ...(options.webhooks === false ? { webhookUrl: undefined } : {}) };
   const watcher = new Watcher(storage, watcherOpts);
   let apiServer: Server | undefined;
 

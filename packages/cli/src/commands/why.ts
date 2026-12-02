@@ -1,4 +1,4 @@
-import { Analysis, Incident, isIncidentId, formatAnalysis, formatIncident, parseSince } from '@obsurve/core';
+import { Analysis, IncidentDetail, isIncidentId, formatAnalysis, formatIncident, parseSince } from '@obsurve/core';
 import { apiGet } from '../client.js';
 
 export interface WhyOptions { endpoint?: string; env?: string; baseline?: string; candidate?: string; since?: string }
@@ -6,7 +6,8 @@ export interface WhyOptions { endpoint?: string; env?: string; baseline?: string
 /** `loop why INC-12` prints the stored incident; `loop why <service>` runs a live comparison. */
 export async function whyCommand(target: string, o: WhyOptions) {
   if (isIncidentId(target)) {
-    console.log(formatIncident(await apiGet<Incident>(`/api/incidents/${encodeURIComponent(target)}`)));
+    const inc = await apiGet<IncidentDetail>(`/api/incidents/${encodeURIComponent(target)}`);
+    console.log(formatIncident(inc, inc.similarDetails));
     return;
   }
   const q = new URLSearchParams({ service: target });

@@ -1,4 +1,4 @@
-import type { Incident, OpStats, SpanRow, StatusResponse } from '@obsurve/core';
+import type { Incident, IncidentDetail, OpStats, SpanRow, StatusResponse } from '@obsurve/core';
 
 const T0 = Date.parse('2026-06-01T11:00:00Z');
 const ZERO: OpStats = { presence: 0, callsPerRequest: 0, perCallMs: 0, meanCriticalMs: 0, errorRate: 0 };
@@ -12,7 +12,7 @@ const span = (traceId: string, spanId: string, name: string, category: string, s
 const carts = (from: number, n: number, trace: string, version: string) =>
   Array.from({ length: n }, (_, i) => span(trace, `${trace}-c${i}`, 'SELECT carts', 'postgresql', from + i * 42, from + i * 42 + 40, `${trace}-root`, version));
 
-export const incident: Incident = {
+export const incident: IncidentDetail = {
   id: 'INC-0001',
   title: 'checkout: POST /checkout slower since 817 (p95 71ms → 1.02s)',
   timestamp: T0, severity: 'critical', status: 'fixed',
@@ -64,6 +64,7 @@ export const incident: Incident = {
     candidate: [span('c1', 'c1-root', 'POST /checkout', 'internal', 0, 1020), span('c1', 'c1-r', 'redis GET cart', 'redis', 8, 608, 'c1-root'), ...carts(610, 6, 'c1', '817')],
   },
   similar: [{ id: 'INC-0002', similarity: 0.82 }],
+  similarDetails: [{ id: 'INC-0002', similarity: 0.82, service: 'inventory', endpoint: 'GET /stock', title: 't', status: 'fixed', fixedIn: '43', lastNote: 'dropped the redis call' }],
   verification: { atMs: T0 + 3_600_000, version: '818', status: 'fixed', p95: 70, confirmed: ['redis GET cart', 'SELECT carts'] },
   notes: [{ atMs: T0 + 600_000, text: 'Cart cache flag turned on in 817' }],
 };

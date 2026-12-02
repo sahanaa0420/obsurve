@@ -3,7 +3,8 @@ import { OTLPReceiver } from '../otlp-receiver';
 import { syntheticTraces, SyntheticVersion } from '../synthetic';
 import { profileSettled } from '../profile';
 import { compareRequests } from '../compare';
-import { buildIncident, causalChain, confirmedCauses, incidentTitle, severityOf, verifyIncident } from '../incident';
+import { makeIncident } from './helpers/incident';
+import { enrichSimilar, buildIncident, causalChain, confirmedCauses, incidentTitle, severityOf, verifyIncident } from '../incident';
 import { RegressionCheck, RequestRow } from '../types';
 
 const T0 = 1_700_000_000_000, HOUR = 3_600_000;
@@ -116,4 +117,18 @@ it('confirms by kind', () => {
   const f = (kind: any, op: string, baseline: any) => ({ op, kind, category: 'x', impactMs: 0, share: 0, baseline: { ...z, ...baseline }, candidate: z, slowShare: 0, fastShare: 0, summary: '' });
   const now = Object.assign(Object.create(null), { m: { ...z, callsPerRequest: 6 }, e: { ...z, errorRate: 0.001 } });
   expect(confirmedCauses([f('more_calls', 'm', { callsPerRequest: 1 }), f('new_errors', 'e', { errorRate: 0 })], now)).toEqual(['e']);
+});
+
+describe('enrichSimilar', () => {
+  it('adds service, status, fix version and latest note, skipping unknown ids and control characters', () => {
+    const old = makeIncident({
+      id: 'INC-0001', service: 'checkout', endpoint: 'POST /checkout', status: 'fixed', title: 'old',
+      verification: { status: 'fixed', version: '818', p95: 10, confirmed: [] } as any,
+      notes: [{ atMs: 1, text: 'first' }, { atMs: 2, text: 'disabled\u001b cache' }],
+    });
+    const cur = makeIncident({ id: 'INC-0002', similar: [{ id: 'INC-0001', similarity: 0.9 }, { id: 'INC-0404', similarity: 0.5 }] });
+    expect(enrichSimilar(cur, (id) => (id === 'INC-0001' ? old : null))).toEqual([
+      { id: 'INC-0001', similarity: 0.9, service: 'checkout', endpoint: 'POST /checkout', title: 'old', status: 'fixed', fixedIn: '818', lastNote: 'disabled cache' },
+    ]);
+  });
 });

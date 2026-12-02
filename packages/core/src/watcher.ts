@@ -3,7 +3,7 @@ import { DeployRow, Incident } from './types';
 import { profileSettled } from './profile';
 import { checkRegression, toSample } from './detect';
 import { loadComparison, versionSamples } from './compare';
-import { buildIncident, verifyIncident } from './incident';
+import { buildIncident, enrichSimilar, verifyIncident } from './incident';
 import { notify } from './notify';
 
 export interface WatcherOptions {
@@ -62,7 +62,7 @@ export class Watcher {
     const opened: string[] = [], resolved: string[] = [];
     const webhooks: Promise<void>[] = [];
     const send = (incident: Incident, event: 'opened' | 'fixed' | 'rolled_back') => {
-      if (opts.webhookUrl) webhooks.push(notify(opts.webhookUrl, incident, event, opts.publicUrl, this.log));
+      if (opts.webhookUrl) webhooks.push(notify(opts.webhookUrl, incident, event, opts.publicUrl, this.log, event === 'opened' ? enrichSimilar(incident, (id) => storage.getIncident(id)) : []));
     };
     const profiled = profileSettled(storage, nowMs, opts.settleMs);
 

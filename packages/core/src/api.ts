@@ -5,8 +5,10 @@ import { Storage } from './storage';
 import { LoopDetector } from './loop-detector';
 import { authMiddleware } from './auth';
 import { loadComparison, UserError } from './compare';
-import { incidentSummary } from './incident';
-import { DeployCheckRow, DeployRow, IncidentSummary, Verdict } from './types';
+import { enrichSimilar, incidentSummary, SimilarDetail } from './incident';
+import { DeployCheckRow, DeployRow, Incident, IncidentSummary, Verdict } from './types';
+
+export type IncidentDetail = Incident & { similarDetails: SimilarDetail[] };
 
 export interface StatusResponse {
   services: Array<{
@@ -88,7 +90,10 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
   });
   route('/api/deploys', (req) => storage.listDeploys({ service: str(req.query.service) }).map(deployWithChecks));
   route('/api/incidents', () => storage.listIncidents().map(incidentSummary));
-  route('/api/incidents/:id', (req, res) => storage.getIncident(req.params.id as string) ?? notFound(res, 'Incident'));
+  route('/api/incidents/:id', (req, res) => {
+    const incident = storage.getIncident(req.params.id as string);
+    return incident ? { ...incident, similarDetails: enrichSimilar(incident, (id) => storage.getIncident(id)) } : notFound(res, 'Incident');
+  });
 
   app.post('/api/incidents/:id/note', express.json({ limit: '16kb' }), (req, res) => {
     try {

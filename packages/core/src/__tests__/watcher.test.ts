@@ -267,6 +267,13 @@ it('keeps webhook text to one line plus the link', () => {
     .toBe('INC-0009 opened (medium): svc: GET /a INC-0001 fixed x y\nhttps://o.example/incidents/INC-0009');
 });
 
+it('adds the matching earlier incident to the opened text', () => {
+  const inc = makeIncident({ id: 'INC-0009', severity: 'medium', title: 'svc: GET /a' });
+  const d = [{ id: 'INC-0001', similarity: 0.9, service: 's', endpoint: 'GET /a', title: 't', status: 'fixed' as const, fixedIn: '818\n' }];
+  expect(incidentText(inc, 'opened', undefined, d)).toBe('INC-0009 opened (medium): svc: GET /a · same pattern as INC-0001 (fixed in 818 )');
+  expect(incidentText(inc, 'fixed', undefined, d)).not.toContain('same pattern');
+});
+
 it('caps endpoint checks at 50 per deploy, busiest first (Review Focus 4)', async () => {
   const ep = (version: string, i: number): SyntheticVersion =>
     ({ service: 'api', version, endpoint: { method: 'GET', route: `/items/${i}` }, selfMs: 5, calls: [] });

@@ -1,5 +1,6 @@
 import type { Analysis, Incident, Finding, IncidentSummary, DeployRow, Verdict } from './types';
 import type { StatusResponse } from './api';
+import type { SimilarDetail } from './incident';
 
 export const formatMs = (ms: number): string => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`);
 
@@ -54,7 +55,7 @@ export function formatAnalysis(a: Analysis): string {
   return out.join('\n');
 }
 
-export function formatIncident(i: Incident, nowMs = Date.now()): string {
+export function formatIncident(i: Incident, similar?: SimilarDetail[], nowMs = Date.now()): string {
   const out = [`${cleanText(i.id)}  [${cleanText(i.severity)}]  ${cleanText(i.title)}`, `opened ${ago(i.timestamp, nowMs)} · status: ${cleanText(i.status)}`];
   if (i.verification) {
     const v = i.verification;
@@ -66,7 +67,15 @@ export function formatIncident(i: Incident, nowMs = Date.now()): string {
   out.push('', formatAnalysis(i.analysis));
   if (i.similar.length) {
     out.push('', 'Similar incidents');
-    for (const s of i.similar) out.push(`  ${cleanText(s.id)} (${Math.round(s.similarity * 100)}% similar)`);
+    for (const s of i.similar) {
+      const d = similar?.find((x) => x.id === s.id);
+      const parts = [`${cleanText(s.id)} (${Math.round(s.similarity * 100)}% similar)`];
+      if (d) {
+        parts.push(`${cleanText(d.service)} ${cleanText(d.endpoint)}`, d.fixedIn ? `fixed in ${cleanText(d.fixedIn)}` : cleanText(d.status));
+        if (d.lastNote) parts.push(`note: "${cleanText(d.lastNote)}"`);
+      }
+      out.push(`  ${parts.join(' · ')}`);
+    }
   }
   if (i.notes.length) {
     out.push('', 'Notes');

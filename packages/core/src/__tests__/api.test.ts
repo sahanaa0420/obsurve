@@ -111,7 +111,9 @@ it('reports the version currently serving after a rollback, not the newest deplo
 
 it('serves incidents and notes', async () => {
   await start();
-  expect((await (await get('/api/incidents/INC-0001')).json()).id).toBe('INC-0001');
+  const detail = await (await get('/api/incidents/INC-0001')).json();
+  expect(detail.id).toBe('INC-0001');
+  expect(detail.similarDetails).toEqual([]);
   expect((await get('/api/incidents/INC-9999')).status).toBe(404);
   const post = (body: unknown) => fetch(`${base}/api/incidents/INC-0001/note`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),

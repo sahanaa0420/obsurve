@@ -40,6 +40,7 @@ describe('Incident page', () => {
 
     expect(screen.getByText('Fixed in 818')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /INC-0002/ })).toHaveAttribute('href', '/incidents/INC-0002');
+    expect(screen.getByText(/inventory GET \/stock · fixed in 43 · note: “dropped the redis call”/)).toBeInTheDocument();
   });
 
   it('posts a note and shows the saved one', async () => {

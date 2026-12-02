@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import type { Finding, Incident, OpStats, SpanRow } from '@obsurve/core';
+import type { Finding, Incident, IncidentDetail, OpStats, SimilarDetail, SpanRow } from '@obsurve/core';
 import { postJson, useApi } from '../api';
 import { ago, change, clock, count, ms, opLabel, pct, signedMs } from '../format';
 import { Badge, Panel, PageState, SeverityBadge, Stale, StatusBadge } from '../components/ui';
@@ -20,7 +20,7 @@ const pp = (b: number, c: number) => (Math.abs(c - b) < 0.00005 ? 'no change' : 
 
 export default function IncidentPage() {
   const { id = '' } = useParams();
-  const { data: inc, error, setData } = useApi<Incident>(`/api/incidents/${encodeURIComponent(id)}`);
+  const { data: inc, error, setData } = useApi<IncidentDetail>(`/api/incidents/${encodeURIComponent(id)}`);
   const crumbs = (
     <nav className="crumbs" aria-label="Breadcrumb">
       <Link to="/incidents">Incidents</Link><span aria-hidden="true">/</span><span className="num">{inc?.id ?? id}</span>
@@ -128,12 +128,13 @@ export default function IncidentPage() {
                   <Link to={`/incidents/${encodeURIComponent(s.id)}`} className="num">{s.id}</Link>
                   <span className="meter" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(1, s.similarity)) * 100}%` }} /></span>
                   <span className="num muted">{Math.round(s.similarity * 100)}% similar</span>
+                  <SimilarLine d={inc.similarDetails?.find((d) => d.id === s.id)} />
                 </li>
               ))}
             </ul>
           ) : <p className="muted">No earlier incident has the same shape.</p>}
         </Panel>
-        <Notes key={inc.id} inc={inc} onSaved={setData} />
+        <Notes key={inc.id} inc={inc} onSaved={(i) => setData({ ...i, similarDetails: inc.similarDetails })} />
       </div>
     </div>
   );
@@ -150,6 +151,15 @@ function Stat({ label, before, after, delta, bad, vs }: { label: string; before:
       </div>
       <div className={bad ? 'delta num bad' : 'delta num'}>{delta}</div>
     </div>
+  );
+}
+
+function SimilarLine({ d }: { d?: SimilarDetail }) {
+  if (!d) return null;
+  return (
+    <span className="muted">
+      {d.service} {d.endpoint} · {d.fixedIn ? `fixed in ${d.fixedIn}` : d.status}{d.lastNote ? ` · note: “${d.lastNote}”` : ''}
+    </span>
   );
 }
 
