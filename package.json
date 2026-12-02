@@ -2,6 +2,24 @@
   "name": "obsurve",
   "version": "0.1.0",
   "private": true,
+  "description": "Deploy regression detective for OpenTelemetry: finds which call made a new version slower, and verifies the fix.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sahanaa0420/obsurve.git"
+  },
+  "homepage": "https://github.com/sahanaa0420/obsurve#readme",
+  "bugs": {
+    "url": "https://github.com/sahanaa0420/obsurve/issues"
+  },
+  "keywords": [
+    "opentelemetry",
+    "observability",
+    "regression",
+    "deploy",
+    "tracing",
+    "sre"
+  ],
   "workspaces": [
     "packages/*"
   ],

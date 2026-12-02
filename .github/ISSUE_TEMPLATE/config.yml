@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/sahanaa0420/obsurve/security/advisories/new
+    about: Please report security problems privately, not in a public issue.
+  - name: Tutorial
+    url: https://github.com/sahanaa0420/obsurve/blob/main/docs/tutorial.md
+    about: A hands-on walkthrough that ships a bad release and watches obsurve catch it.
