@@ -12,6 +12,11 @@ import {
 
 import { getDbPath, ensureDbDir } from './db';
 import { CardinalityFirewall, MetricData } from './firewall';
+
+// fixed allowlist: keys are interpolated into JSON paths, values are bound
+const INCIDENT_FILTER_KEYS = ['status', 'service', 'environment', 'endpoint', 'candidateVersion'] as const;
+export type IncidentFilter = Partial<Pick<Incident, (typeof INCIDENT_FILTER_KEYS)[number]>>;
+
 export class Storage {
   private db: Database.Database;
 
@@ -112,14 +117,22 @@ export class Storage {
     return row ? JSON.parse(row.data) : null;
   }
 
-  listIncidents(limit: number = 100): Incident[] {
+  listIncidents(limit: number = 100, where: IncidentFilter = {}): Incident[] {
     // Rows written by the pre-regression-detective format have no `analysis`; filter in SQL so LIMIT can't be starved by them.
+    const clauses = [`json_extract(data, '$.analysis') IS NOT NULL`];
+    const args: unknown[] = [];
+    // ponytail: filters parse each row's JSON (full scan); add indexed columns if incidents reach the thousands.
+    for (const key of INCIDENT_FILTER_KEYS) {
+      if (where[key] === undefined) continue;
+      clauses.push(`json_extract(data, '$.${key}') = ?`);
+      args.push(where[key]);
+    }
     const rows = this.db.prepare(`
       SELECT data FROM incidents
-      WHERE json_extract(data, '$.analysis') IS NOT NULL
+      WHERE ${clauses.join(' AND ')}
       ORDER BY timestamp DESC
       LIMIT ?
-    `).all(limit) as { data: string }[];
+    `).all(...args, limit) as { data: string }[];
     return rows.map(row => JSON.parse(row.data) as Incident);
   }
 

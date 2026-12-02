@@ -233,6 +233,24 @@ function mostCommon(xs: string[]): string | undefined {
   return best;
 }
 
+/**
+ * Version-mode samples for one endpoint (shared by `loadComparison` and the watcher): the newest `limit` requests
+ * of the candidate, and the newest `limit` of the baseline version from firstSeen(candidate) − 1 h, or from all of
+ * it when that window holds fewer than `minRequests`.
+ */
+export function versionSamples(storage: Storage, q: {
+  service: string; environment: string; endpoint: string; baseline: string; candidate: string;
+  limit?: number; minRequests?: number; withProfile?: boolean;
+}): { baseline: RequestRow[]; candidate: RequestRow[] } {
+  const { service, environment, endpoint, limit = 2000, withProfile } = q;
+  const rows = (version: string, fromMs?: number) =>
+    storage.listRequests({ service, environment, endpoint, version, fromMs, limit, withProfile });
+  const deployC = storage.getDeploy(service, environment, q.candidate);
+  let baseline = deployC ? rows(q.baseline, deployC.firstSeenMs - HOUR) : [];
+  if (baseline.length < (q.minRequests ?? DETECTION.minRequests)) baseline = rows(q.baseline);
+  return { baseline, candidate: rows(q.candidate) };
+}
+
 export function loadComparison(storage: Storage, q: CompareQuery): Analysis {
   const { service, sinceMs } = q;
   const limit = q.limit ?? 2000, minRequests = Math.max(1, q.minRequests ?? DETECTION.minRequests);
@@ -273,10 +291,8 @@ export function loadComparison(storage: Storage, q: CompareQuery): Analysis {
         .sort((x, y) => p95Ratio(y.check) - p95Ratio(x.check))[0]?.endpoint
       ?? storage.endpointsFor(service, environment, C)[0]?.endpoint;
     if (endpoint === undefined) throw notEnough(0, C);
-    const candidate = rows(endpoint, { version: C });
+    const { baseline, candidate } = versionSamples(storage, { service, environment, endpoint, baseline: B, candidate: C, limit, minRequests, withProfile: true });
     if (candidate.length < minRequests) throw notEnough(candidate.length, C);
-    let baseline = deployC ? rows(endpoint, { version: B, fromMs: deployC.firstSeenMs - HOUR }) : [];
-    if (baseline.length < minRequests) baseline = rows(endpoint, { version: B });
     if (baseline.length < minRequests) throw notEnough(baseline.length, B);
     return finish(endpoint, [B, C], [B, C], baseline, candidate);
   }

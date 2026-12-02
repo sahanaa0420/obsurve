@@ -17,3 +17,5 @@ export * from './synthetic';
 export * from './compare';
 export * from './report';
 export * from './incident';
+export * from './notify';
+export * from './watcher';
