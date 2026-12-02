@@ -2,7 +2,12 @@
 import { Command } from 'commander';
 import { agentCommand } from './commands/agent.js';
 import { firewallCommand, policyCommand } from './commands/firewall.js';
-import { uiCommand } from './commands/ui.js';
+import { statusCommand } from './commands/status.js';
+import { whyCommand } from './commands/why.js';
+import { incidentsCommand, incidentNoteCommand } from './commands/incidents.js';
+import { deploysCommand } from './commands/deploys.js';
+import { setClientOptions } from './client.js';
+import chalk from 'chalk';
 import { serveCommand } from './commands/serve.js';
 
 const program = new Command();
@@ -10,21 +15,43 @@ const program = new Command();
 program
   .name('loop')
   .description('obsurve: Loop Engineering for intelligent observability')
-  .version('0.1.0');
+  .version('0.1.0')
+  .option('--server <url>', 'obsurve server for status/why/incidents/deploys (env OBSURVE_URL, default http://localhost:8080)')
+  .option('--token <token>', 'API token (env OBSURVE_TOKEN)')
+  .hook('preAction', (cmd) => setClientOptions({ server: cmd.opts().server, token: cmd.opts().token }));
 
 program
   .command('serve')
-  .description('Start OTLP receiver and API server')
+  .description('Run everything: OTLP receiver, API, web UI and regression watcher')
   .option('--otlp-port <port>', 'OTLP/HTTP receiver port (default 4318, env OBSURVE_OTLP_PORT)')
   .option('--api-port <port>', 'API server port (default 8080, env OBSURVE_API_PORT)')
+  .option('--host <host>', 'bind address (default 127.0.0.1, env OBSURVE_HOST)')
+  .option('--db <path>', 'database file (default ~/.obsurve/data.db, env OBSURVE_DB_PATH)')
   .action(serveCommand);
 
 program
-  .command('ui')
-  .description('Serve the built web UI dashboard (proxies /api to `loop serve`)')
-  .option('--port <port>', 'UI port (default 4173, env OBSURVE_UI_PORT)')
-  .option('--api-url <url>', 'API server to proxy /api to (default http://localhost:8080, env OBSURVE_API_URL)')
-  .action(uiCommand);
+  .command('status')
+  .description('Services, deploy verdicts and recent incidents')
+  .action(statusCommand);
+
+program
+  .command('why <target>')
+  .description('Explain an incident (INC-id) or compare versions of a service')
+  .option('--endpoint <endpoint>', 'endpoint, e.g. "POST /checkout"')
+  .option('--env <environment>', 'environment')
+  .option('--baseline <version>', 'baseline version')
+  .option('--candidate <version>', 'candidate version')
+  .option('--since <when>', 'only requests since 30m, 2h, 1d or a date')
+  .action(whyCommand);
+
+program.command('incidents').description('List incidents').action(incidentsCommand);
+
+program
+  .command('incident:note <id> <text...>')
+  .description('Add a note to an incident')
+  .action(incidentNoteCommand);
+
+program.command('deploys [service]').description('List deploys and their verdicts').action(deploysCommand);
 
 program
   .command('agent:analyze <trace-id>')
@@ -41,4 +68,7 @@ program
   .description('Manage firewall policies (list|add)')
   .action(policyCommand);
 
-program.parse(process.argv);
+program.parseAsync(process.argv).catch((error: Error) => {
+  console.error(chalk.red(`Error: ${error.message}`));
+  process.exit(1);
+});

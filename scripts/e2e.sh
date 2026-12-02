@@ -16,11 +16,10 @@ LOOP="node $ROOT/packages/cli/dist/index.js"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/obsurve-e2e.XXXXXX")"
 export OBSURVE_DB_PATH="$WORK/data.db"
 SERVE_PID=""
-UI_PID=""
 
 cleanup() {
   local code=$?
-  for pid in "$UI_PID" "$SERVE_PID"; do
+  for pid in "$SERVE_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill -TERM "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
@@ -28,7 +27,6 @@ cleanup() {
   done
   if [ "$code" -ne 0 ]; then
     echo "--- serve log ---" >&2; cat "$WORK/serve.log" >&2 2>/dev/null || true
-    echo "--- ui log ---" >&2; cat "$WORK/ui.log" >&2 2>/dev/null || true
     echo "E2E FAILED (exit $code); work dir kept: $WORK" >&2
   else
     rm -rf "$WORK"
@@ -96,11 +94,9 @@ wait_exit() { # wait_exit <pid> <message>: process must exit by itself within 10
 
 OTLP_PORT="${E2E_OTLP_PORT:-$(free_port)}"
 API_PORT="${E2E_API_PORT:-$(free_port)}"
-UI_PORT="${E2E_UI_PORT:-$(free_port)}"
 OTLP="http://127.0.0.1:$OTLP_PORT"
 API="http://127.0.0.1:$API_PORT"
-UI="http://127.0.0.1:$UI_PORT"
-echo "obsurve e2e: work=$WORK otlp=$OTLP_PORT api=$API_PORT ui=$UI_PORT"
+echo "obsurve e2e: work=$WORK otlp=$OTLP_PORT api=$API_PORT"
 
 cd "$ROOT"
 
@@ -230,30 +226,12 @@ node -e '
   || fail "redact policy was not applied at ingest"
 ok "redact policy applied at ingest (no raw email stored, [REDACTED] present)"
 
-step "9. loop ui from a different cwd serves the built UI and proxies /api"
-mkdir -p "$WORK/elsewhere" && cd "$WORK/elsewhere"
-$LOOP ui --port "$UI_PORT" --api-url "$API" >"$WORK/ui.log" 2>&1 &
-UI_PID=$!
-wait_for "$UI/" "UI up on port $UI_PORT"
-curl -fsS "$UI/" >"$WORK/index.html" || fail "GET UI /"
-grep -q '<div id="root"' "$WORK/index.html" || fail "UI / is not the built index.html"
-ok "GET / returns built index.html"
-http_status 200 "SPA fallback for /firewall" "$UI/firewall"
-grep -q '<div id="root"' "$WORK/last-body" || fail "SPA fallback did not return index.html"
-ASSET="$(grep -o '/assets/[^"]*\.js' "$WORK/index.html" | head -1)"
-[ -n "$ASSET" ] && http_status 200 "static asset $ASSET" "$UI$ASSET"
-curl -fsS "$UI/api/traces" >"$WORK/ui-traces.json" || fail "GET UI /api/traces (proxy)"
-assert_json "$WORK/ui-traces.json" "d.some(t => t.traceId === '$PB_TRACE_ID')" "/api proxied through the UI server"
-if grep -Eqi "MODULE_TYPELESS_PACKAGE_JSON|ExperimentalWarning|\(Use .node --trace-warnings" "$WORK/ui.log"; then
-  cat "$WORK/ui.log"; fail "loop ui printed a Node module warning"
-fi
-ok "no module-type warnings"
-kill -INT "$UI_PID"; wait_exit "$UI_PID" "loop ui on SIGINT"
-[ "$(cat "$WORK/last-exit")" = "0" ] || fail "loop ui exited $(cat "$WORK/last-exit") on SIGINT"
-UI_PID=""
-ok "loop ui exits 0 on SIGINT"
-expect_fail "loop ui fails when its port is taken" $LOOP ui --port "$API_PORT"
-cd "$WORK"
+step "9. loop serve itself serves the built UI and the API on one port"
+curl -fsS "$API/" >"$WORK/index.html" || fail "GET API /"
+grep -q '<div id="root">' "$WORK/index.html" || fail "API / is not the built index.html"
+ok "GET / on the API port returns built index.html"
+curl -fsS "$API/api/traces" >"$WORK/ui-traces.json" || fail "GET /api/traces"
+assert_json "$WORK/ui-traces.json" "d.some(t => t.traceId === '$PB_TRACE_ID')" "/api/traces still works on the UI port"
 
 step "10. graceful shutdown of loop serve"
 kill -TERM "$SERVE_PID"; wait_exit "$SERVE_PID" "loop serve on SIGTERM"
