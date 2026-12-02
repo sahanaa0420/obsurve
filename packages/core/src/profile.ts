@@ -1,22 +1,28 @@
-import { Profile, SpanRow } from './types';
+import { OpStatsTuple, Profile, SpanRow } from './types';
 
 /** Attributes exactly root.endMs - root.startMs across the root and its descendants (children clipped to their parent's window). */
 export function criticalPath(root: SpanRow, childrenOf: Map<string, SpanRow[]>): Map<string, number> {
   const out = new Map<string, number>();
   const add = (s: SpanRow, ms: number) => out.set(s.spanId, (out.get(s.spanId) ?? 0) + ms);
-  function walk(s: SpanRow, lo: number, hi: number) {
-    let cursor = hi;
-    for (const kid of [...(childrenOf.get(s.spanId) ?? [])].sort((a, b) => b.endMs - a.endMs)) {
-      const kEnd = Math.min(kid.endMs, cursor), kStart = Math.max(kid.startMs, lo);
+  // iterative (explicit stack) so a deep malicious chain cannot overflow the call stack
+  type Frame = { s: SpanRow; cursor: number; lo: number; kids: SpanRow[]; i: number };
+  const frame = (s: SpanRow, lo: number, hi: number): Frame =>
+    ({ s, lo, cursor: hi, i: 0, kids: [...(childrenOf.get(s.spanId) ?? [])].sort((x, y) => y.endMs - x.endMs) });
+  const stack = [frame(root, root.startMs, root.endMs)];
+  while (stack.length) {
+    const f = stack[stack.length - 1];
+    if (f.i < f.kids.length && f.cursor > f.lo) {
+      const kid = f.kids[f.i++];
+      const kEnd = Math.min(kid.endMs, f.cursor), kStart = Math.max(kid.startMs, f.lo);
       if (kEnd <= kStart) continue;
-      add(s, cursor - kEnd);
-      walk(kid, kStart, kEnd);
-      cursor = kStart;
-      if (cursor <= lo) break;
+      add(f.s, f.cursor - kEnd);
+      f.cursor = kStart;
+      stack.push(frame(kid, kStart, kEnd));
+    } else {
+      add(f.s, f.cursor - f.lo);
+      stack.pop();
     }
-    add(s, cursor - lo);
   }
-  walk(root, root.startMs, root.endMs);
   return out;
 }
 
@@ -34,15 +40,16 @@ export function buildProfile(entry: SpanRow, traceSpans: SpanRow[]): Profile {
     subtree.push(...kids);
   }
   const crit = criticalPath(entry, childrenOf);
-  const profile: Profile = {};
+  const ops = new Map<string, OpStatsTuple>(); // Map: span names are untrusted (`__proto__`)
   for (const s of subtree) {
     const base = s === entry ? `self:${entry.endpoint}` : s.name;
     const key = s.service !== entry.service ? `${s.service} › ${base}` : base;
-    const t = (profile[key] ??= [0, 0, 0, 0, s.category]);
+    let t = ops.get(key);
+    if (!t) ops.set(key, (t = [0, 0, 0, 0, s.category]));
     t[0] += crit.get(s.spanId) ?? 0;
     t[1] += 1;
     t[2] += s.durationMs;
     t[3] += s.isError ? 1 : 0;
   }
-  return profile;
+  return Object.assign(Object.create(null) as Profile, Object.fromEntries(ops));
 }

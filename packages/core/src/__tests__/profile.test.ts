@@ -46,3 +46,18 @@ it('span metadata helpers', () => {
   expect(isEntrySpan(undefined, 1)).toBe(true); expect(isEntrySpan('p', 2)).toBe(true); expect(isEntrySpan('p', 3)).toBe(false);
   expect(cleanResource({ 'host.name': 'h', 'service.instance.id': 'i', 'feature.x': 'y' })).toEqual({ 'feature.x': 'y' });
 });
+it('untrusted span names __proto__/constructor do not pollute and get their own entries', () => {
+  const p = buildProfile(entry(0, 100), [entry(0, 100), span('a', 'e', 10, 40, { name: '__proto__' }), span('b', 'e', 50, 90, { name: 'constructor' })]);
+  expect(p['__proto__'][0]).toBe(30); expect(p['__proto__'][1]).toBe(1);
+  expect(p['constructor'][0]).toBe(40);
+  expect(({} as any)[0]).toBeUndefined();
+});
+it('20,000-deep chain profiles without throwing and sums to the duration', () => {
+  const spans = [entry(0, 100000)];
+  for (let i = 0; i < 20000; i++) spans.push(span(`d${i}`, i === 0 ? 'e' : `d${i - 1}`, i + 1, 100000 - i - 1, { name: 'n' + (i % 3) }));
+  const p = buildProfile(entry(0, 100000), spans);
+  expect(Object.values(p).reduce((t, v) => t + v[0], 0)).toBe(100000);
+});
+it('self-parented span and a->b->a cycle terminate', () => {
+  expect(() => buildProfile(entry(0, 100), [entry(0, 100), span('s', 's', 1, 5), span('a', 'b', 1, 5), span('b', 'a', 1, 5)])).not.toThrow();
+});
