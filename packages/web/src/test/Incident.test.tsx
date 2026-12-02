@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { SpanRow } from '@obsurve/core';
 import IncidentPage from '../pages/Incident';
@@ -50,6 +50,59 @@ describe('Incident page', () => {
     expect(global.fetch).toHaveBeenCalledWith('/api/incidents/INC-0001/note', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ text: 'Rolled forward to 818' }),
     }));
+  });
+
+  it('draws time saved and unattributed time with true signs', async () => {
+    renderIncident();
+    const where = await screen.findByRole('region', { name: 'Where the time went' });
+    const saved = within(where).getByText('SELECT promo_codes').closest('li')!;
+    expect(saved).toHaveTextContent('−12ms');
+    expect(saved).toHaveTextContent('−1%');
+    expect(within(where).getByText('everything else').closest('div')).toHaveTextContent('+22ms');
+  });
+
+  it('says "not confirmed" for findings the fix did not confirm, and flags only the percentile that rose', async () => {
+    const partial = {
+      ...incident,
+      verification: { ...incident.verification!, confirmed: ['redis GET cart'] },
+      analysis: { ...incident.analysis, candidate: { ...incident.analysis.candidate, p50: 60 } },
+    };
+    global.fetch = vi.fn(() => ok(partial)) as unknown as typeof fetch;
+    renderIncident();
+    const v = await screen.findByRole('region', { name: 'Verification' });
+    expect(within(v).getByText('SELECT carts').closest('li')).toHaveTextContent('not confirmed');
+    const after = (label: string) => screen.getByText(label).closest('.stat-tile')!.querySelector('.after');
+    expect(after('p95 latency')).toHaveClass('bad');
+    expect(after('p50 latency')).not.toHaveClass('bad'); // 56ms → 60ms is under the 20% / 5 ms bar
+  });
+
+  it('does not carry a note draft over to another incident', async () => {
+    global.fetch = vi.fn((url: string) => ok({ ...incident, id: url.split('/').pop(), title: `title of ${url.split('/').pop()}` })) as unknown as typeof fetch;
+    renderIncident();
+    fireEvent.change(await screen.findByLabelText('Add a note'), { target: { value: 'meant for INC-0001' } });
+    fireEvent.click(screen.getByRole('link', { name: /INC-0002/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'title of INC-0002' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Add a note')).toHaveValue('');
+  });
+
+  it('keeps the last data and says so when a refresh fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderIncident();
+      await screen.findByRole('heading', { level: 1, name: incident.title });
+      global.fetch = vi.fn(() => Promise.reject(new Error('Network down'))) as unknown as typeof fetch;
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(await screen.findByText(/Refresh failed/)).toHaveTextContent('Network down');
+      expect(screen.getByRole('heading', { level: 1, name: incident.title })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows an error, not an endless spinner, when the server answers with HTML', async () => {
+    global.fetch = vi.fn(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(new SyntaxError('Unexpected token <')) })) as unknown as typeof fetch;
+    renderIncident();
+    expect(await screen.findByText(/Unexpected response from server/)).toBeInTheDocument();
   });
 
   it('shows the API error instead of a blank page', async () => {

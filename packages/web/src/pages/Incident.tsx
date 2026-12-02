@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import type { Finding, Incident, OpStats, SpanRow } from '@obsurve/core';
 import { postJson, useApi } from '../api';
 import { ago, change, clock, count, ms, opLabel, pct, signedMs } from '../format';
-import { Badge, Panel, PageState, SeverityBadge, StatusBadge } from '../components/ui';
+import { Badge, Panel, PageState, SeverityBadge, Stale, StatusBadge } from '../components/ui';
 import TimeBars from '../components/TimeBars';
 import LatencyCompare from '../components/LatencyCompare';
 import Waterfall, { categoryTone } from '../components/Waterfall';
@@ -14,6 +14,8 @@ const KIND = new Map<Finding['kind'], string>([
 ]);
 const INCIDENT_KIND = new Map<Incident['kind'], string>([['latency', 'latency'], ['errors', 'errors'], ['latency+errors', 'latency + errors']]);
 
+/** The detector's own bar for a percentile rise (≥ 20% and ≥ 5 ms), applied to each percentile on its own. */
+const rose = (b: number, c: number) => c - b >= 5 && c >= b * 1.2;
 const pp = (b: number, c: number) => (Math.abs(c - b) < 0.00005 ? 'no change' : `${c > b ? '+' : '−'}${Math.abs((c - b) * 100).toFixed(2)} pp`);
 
 export default function IncidentPage() {
@@ -56,14 +58,15 @@ export default function IncidentPage() {
             <span className="version-chip cand">{inc.candidateVersion}</span>
           </span>
           <span title={new Date(inc.timestamp).toISOString()}>opened {ago(inc.timestamp)}</span>
+          <Stale error={error} />
         </p>
       </header>
 
       <Verification inc={inc} />
 
       <div className="stats">
-        <Stat label="p95 latency" before={ms(b.p95)} after={ms(c.p95)} delta={change(b.p95, c.p95)} bad={a.check.latencyRegressed} />
-        <Stat label="p50 latency" before={ms(b.p50)} after={ms(c.p50)} delta={change(b.p50, c.p50)} bad={a.check.latencyRegressed} />
+        <Stat label="p95 latency" before={ms(b.p95)} after={ms(c.p95)} delta={change(b.p95, c.p95)} bad={rose(b.p95, c.p95)} />
+        <Stat label="p50 latency" before={ms(b.p50)} after={ms(c.p50)} delta={change(b.p50, c.p50)} bad={rose(b.p50, c.p50)} />
         <Stat label="Error rate" before={pct(b.errorRate)} after={pct(c.errorRate)} delta={pp(b.errorRate, c.errorRate)} bad={a.check.errorsRegressed} />
         <Stat label="Requests compared" before={count(b.requests)} after={count(c.requests)} vs
           delta={`${b.version} vs ${c.version}`} />
@@ -130,7 +133,7 @@ export default function IncidentPage() {
             </ul>
           ) : <p className="muted">No earlier incident has the same shape.</p>}
         </Panel>
-        <Notes inc={inc} onSaved={setData} />
+        <Notes key={inc.id} inc={inc} onSaved={setData} />
       </div>
     </div>
   );
@@ -171,7 +174,7 @@ function Verification({ inc }: { inc: Incident }) {
               <li key={i} className={confirmed.has(f.op) ? 'yes' : 'no'}>
                 <span aria-hidden="true">{confirmed.has(f.op) ? '✓' : '–'}</span>
                 <span className="num">{opLabel(f.op)}</span>
-                <span className="muted">{confirmed.has(f.op) ? 'back to baseline: confirmed cause' : 'not back to baseline'}</span>
+                <span className="muted">{confirmed.has(f.op) ? 'back to baseline: confirmed cause' : 'not confirmed'}</span>
               </li>
             ))}
           </ul>

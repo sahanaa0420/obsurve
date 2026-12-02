@@ -6,7 +6,11 @@ export default function TimeBars({ analysis: a }: { analysis: Analysis }) {
   const latency = a.findings.map((f, i) => ({ f, i })).filter(({ f }) => f.kind !== 'new_errors');
   const other = Math.abs(a.otherMs) >= 1 ? a.otherMs : 0;
   const scale = Math.max(1, a.totalDeltaMs, other, ...latency.map(({ f }) => Math.abs(f.impactMs)));
-  const share = (v: number) => (a.totalDeltaMs > 0 ? `${Math.round((v / a.totalDeltaMs) * 100)}%` : '');
+  const share = (v: number) => {
+    if (a.totalDeltaMs <= 0) return '';
+    const p = Math.round((v / a.totalDeltaMs) * 100);
+    return `${p < 0 ? '−' : ''}${Math.abs(p)}%`;
+  };
 
   if (a.totalDeltaMs <= 0 && !latency.length) {
     return <p className="muted">Latency did not rise ({ms(a.baseline.p50)} → {ms(a.candidate.p50)} at p50); see the error findings below.</p>;

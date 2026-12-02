@@ -6,6 +6,7 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, { ...init, headers: { Accept: 'application/json', ...init.headers } });
   const body = await res.json().catch(() => undefined);
   if (!res.ok) throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`);
+  if (body === undefined) throw new Error('Unexpected response from server'); // e.g. an HTML page from a proxy
   return body as T;
 }
 
@@ -31,6 +32,7 @@ export function useApi<T>(path: string, refreshMs = 30_000) {
   return {
     data: fresh ? state.data : undefined,
     error: fresh ? state.error : undefined,
-    setData: (data: T) => setState({ path, data }),
+    // a late POST reply for a page we've left must not replace the current page's data
+    setData: (data: T) => setState((s) => (s.path === path ? { path, data } : s)),
   };
 }

@@ -98,6 +98,17 @@ it('reports status with the regressed deploy and the open incident first', async
   expect((await (await get('/api/incidents')).json())[0].id).toBe('INC-0001');
 });
 
+it('reports the version currently serving after a rollback, not the newest deploy', async () => {
+  await new OTLPReceiver(t.storage, 0, { quiet: true })
+    .ingestTraces(syntheticTraces(good, { startMs: NOW - HOUR, endMs: NOW, requests: 300, seed: 3 }));
+  await new Watcher(t.storage, {
+    settleMs: 0, minRequests: 50, spanRetentionMs: 48 * HOUR, retentionMs: 14 * 24 * HOUR, pruneEveryMs: HOUR, log: () => {},
+  }).tick(NOW + 1);
+  await start();
+  const s = await (await get('/api/status')).json();
+  expect(s.services.find((x: any) => x.service === 'checkout').latestDeploy).toMatchObject({ version: '816', verdict: 'watching' });
+});
+
 it('serves incidents and notes', async () => {
   await start();
   expect((await (await get('/api/incidents/INC-0001')).json()).id).toBe('INC-0001');

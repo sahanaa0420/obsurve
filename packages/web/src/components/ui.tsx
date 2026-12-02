@@ -40,6 +40,10 @@ export function Panel({ title, sub, children, className = '' }: { title: string;
   );
 }
 
+/** Shown beside data that is still on screen after a refresh failed. */
+export const Stale = ({ error }: { error?: string }) =>
+  error ? <span className="stale" role="status">Refresh failed ({error}), showing the last data.</span> : null;
+
 /** Loading / error placeholder for a page whose data hasn't arrived. */
 export const PageState = ({ error, what }: { error?: string; what: string }) =>
   error

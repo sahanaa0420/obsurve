@@ -28,6 +28,8 @@ export const incident: Incident = {
       baselineP50: 56, baselineP95: 71, candidateP50: 940, candidateP95: 1020, baselineErrorRate: 0, candidateErrorRate: 0.002,
       mannWhitneyP: 1e-12, tailShare: 0.98, tailP: 1e-12, errorP: 0.5,
     },
+    // core's arithmetic: explained = Σ positive impacts (600 + 280); other = total − Σ impacts (890 − 868).
+    // With time saved (−12ms) explained + other exceeds total by 12; the bars still sum to 890.
     totalDeltaMs: 890, explainedMs: 880, otherMs: 22,
     findings: [
       {

@@ -1,6 +1,6 @@
 import type { IncidentSummary } from '@obsurve/core';
 import { useApi } from '../api';
-import { Panel, PageState } from '../components/ui';
+import { Panel, PageState, Stale } from '../components/ui';
 import { IncidentList } from './Overview';
 
 export default function Incidents() {
@@ -9,7 +9,7 @@ export default function Incidents() {
     <div className="page">
       <header className="page-head">
         <h1>Incidents</h1>
-        <p className="meta"><span>Every regression obsurve opened, newest first.</span></p>
+        <p className="meta"><span>Every regression obsurve opened, newest first.</span>{data && <Stale error={error} />}</p>
       </header>
       {!data ? <PageState error={error} what="incidents" /> : data.length ? (
         <Panel title={`${data.length} incident${data.length === 1 ? '' : 's'}`}><IncidentList list={data} /></Panel>

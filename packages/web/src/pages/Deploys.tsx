@@ -2,7 +2,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import type { DeployCheckRow, DeployRow, Verdict } from '@obsurve/core';
 import { useApi } from '../api';
 import { ago, count, ms } from '../format';
-import { checkTone, DeployVerdict, PageState, Panel } from '../components/ui';
+import { checkTone, DeployVerdict, PageState, Panel, Stale } from '../components/ui';
 
 type Deploy = DeployRow & { verdict: Verdict; checks: DeployCheckRow[] };
 
@@ -22,7 +22,7 @@ export default function Deploys() {
       <header className="page-head">
         {service && <nav className="crumbs" aria-label="Breadcrumb"><Link to="/deploys">All services</Link><span aria-hidden="true">/</span><span>{service}</span></nav>}
         <h1>Deploys</h1>
-        <p className="meta"><span>Each new <span className="num">service.version</span> is compared with the one before it, endpoint by endpoint, for 24 hours.</span></p>
+        <p className="meta"><span>Each new <span className="num">service.version</span> is compared with the one before it, endpoint by endpoint, for 24 hours.</span>{data && <Stale error={error} />}</p>
       </header>
       {!data ? <PageState error={error} what="deploys" /> : !groups.size ? (
         <p className="quiet-note">{service ? `No deploys seen for ${service}.` : 'No deploys yet. Report service.version in your resource attributes and each new version shows up here.'}</p>

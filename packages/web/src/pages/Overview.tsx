@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import type { IncidentSummary, StatusResponse } from '@obsurve/core';
 import { useApi } from '../api';
 import { ago, count } from '../format';
-import { DeployVerdict, Panel, PageState, SeverityBadge, StatusBadge } from '../components/ui';
+import { DeployVerdict, Panel, PageState, SeverityBadge, Stale, StatusBadge } from '../components/ui';
 
 export default function Overview() {
   const { data, error } = useApi<StatusResponse>('/api/status');
@@ -14,7 +14,7 @@ export default function Overview() {
     <div className="page">
       <header className="page-head">
         <h1>Overview</h1>
-        <p className="meta"><span>Services seen in the last 24 hours and the deploys obsurve is watching.</span>{error && <span className="stale">refresh failed: {error}</span>}</p>
+        <p className="meta"><span>Services seen in the last 24 hours and the deploys obsurve is watching.</span><Stale error={error} /></p>
       </header>
 
       {open.length > 0 && (
@@ -28,7 +28,7 @@ export default function Overview() {
           <table className="table" aria-label="Services">
             <thead>
               <tr>
-                <th scope="col">Service</th><th scope="col">Environment</th><th scope="col">Latest deploy</th><th scope="col">Verdict</th>
+                <th scope="col">Service</th><th scope="col">Environment</th><th scope="col">Serving</th><th scope="col">Verdict</th>
                 <th scope="col" className="right">Requests · 24h</th><th scope="col" className="right">Last seen</th>
               </tr>
             </thead>

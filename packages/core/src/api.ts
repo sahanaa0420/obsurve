@@ -11,6 +11,7 @@ import { DeployCheckRow, DeployRow, IncidentSummary, Verdict } from './types';
 export interface StatusResponse {
   services: Array<{
     service: string; environment: string; requests24h: number; lastSeenMs: number;
+    /** The deploy of the version serving most of the newest 200 requests (else the newest deploy); null if unversioned. */
     latestDeploy: (DeployRow & { verdict: Verdict }) | null;
   }>;
   incidents: IncidentSummary[];
@@ -56,6 +57,15 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
   };
   const notFound = (res: express.Response, what: string) => { res.status(404).json({ error: `${what} not found` }); };
 
+  /** The version serving most of a service's newest 200 requests (ties go to the newer one), so a rollback shows the old version. */
+  const servingVersion = (service: string, environment: string): string | undefined => {
+    const counts = new Map<string, number>(); // insertion order is newest first
+    for (const r of storage.listRequests({ service, environment, limit: 200 })) counts.set(r.version, (counts.get(r.version) ?? 0) + 1);
+    let best: string | undefined, most = 0;
+    for (const [version, n] of counts) if (n > most) { best = version; most = n; }
+    return best;
+  };
+
   route('/api/status', (): StatusResponse => {
     const now = Date.now();
     const deploys = storage.listDeploys(); // newest first
@@ -65,7 +75,9 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
       .sort((a, b) => b.timestamp - a.timestamp).slice(0, 10);
     return {
       services: storage.activeServices(now - DAY).map((s) => {
-        const d = deploys.find((x) => x.service === s.service && x.environment === s.environment);
+        const mine = deploys.filter((x) => x.service === s.service && x.environment === s.environment);
+        const version = servingVersion(s.service, s.environment);
+        const d = mine.find((x) => x.version === version) ?? mine[0];
         return {
           service: s.service, environment: s.environment, requests24h: s.requests, lastSeenMs: s.lastSeenMs,
           latestDeploy: d ? { ...d, verdict: deployVerdict(storage.listDeployChecks(d.service, d.environment, d.version)) } : null,
