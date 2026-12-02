@@ -25,36 +25,41 @@ export default function Overview() {
 
       {data.services.length ? (
         <Panel title="Services">
-          <table className="table" aria-label="Services">
-            <thead>
-              <tr>
-                <th scope="col">Service</th><th scope="col">Environment</th><th scope="col">Serving</th><th scope="col">Verdict</th>
-                <th scope="col" className="right">Requests · 24h</th><th scope="col" className="right">Last seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.services.map((s) => {
-                const d = s.latestDeploy;
-                return (
-                  <tr key={`${s.service}\u0000${s.environment}`}>
-                    <td><Link className="strong" to={`/deploys?service=${encodeURIComponent(s.service)}`}>{s.service}</Link></td>
-                    <td className="muted">{s.environment}</td>
-                    <td>
-                      {d ? (
-                        <span className="deploy-cell">
-                          <span className="version-chip">{d.version}</span>
-                          <span className="muted">{d.baselineVersion && <>from <span className="num">{d.baselineVersion}</span> · </>}{ago(d.firstSeenMs)}</span>
-                        </span>
-                      ) : <span className="muted" title="Set service.version in OTEL_RESOURCE_ATTRIBUTES to track deploys">no version reported</span>}
-                    </td>
-                    <td>{d ? <DeployVerdict deploy={d} /> : <span className="muted">—</span>}</td>
-                    <td className="right num">{count(s.requests24h)}</td>
-                    <td className="right muted">{ago(s.lastSeenMs)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="table-scroll" tabIndex={0}>
+            <table className="table" aria-label="Services">
+              <thead>
+                <tr>
+                  <th scope="col">Service</th><th scope="col" className="env-col">Environment</th><th scope="col">Serving</th><th scope="col">Verdict</th>
+                  <th scope="col" className="right">Requests · 24h</th><th scope="col" className="right">Last seen</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.services.map((s) => {
+                  const d = s.latestDeploy;
+                  return (
+                    <tr key={`${s.service}\u0000${s.environment}`}>
+                      <td>
+                        <Link className="strong" to={`/deploys?service=${encodeURIComponent(s.service)}`}>{s.service}</Link>
+                        <span className="muted env-inline">{s.environment}</span>
+                      </td>
+                      <td className="muted env-col">{s.environment}</td>
+                      <td>
+                        {d ? (
+                          <span className="deploy-cell">
+                            <span className="version-chip">{d.version}</span>
+                            <span className="muted">{d.baselineVersion && <>from <span className="num">{d.baselineVersion}</span> · </>}{ago(d.firstSeenMs)}</span>
+                          </span>
+                        ) : <span className="muted" title="Set service.version in OTEL_RESOURCE_ATTRIBUTES to track deploys">no version reported</span>}
+                      </td>
+                      <td>{d ? <DeployVerdict deploy={d} /> : <span className="muted">—</span>}</td>
+                      <td className="right num">{count(s.requests24h)}</td>
+                      <td className="right muted">{ago(s.lastSeenMs)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </Panel>
       ) : <GettingStarted />}
 

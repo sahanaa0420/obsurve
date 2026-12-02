@@ -30,8 +30,8 @@ export default function App() {
           <Route path="/incidents" element={<Incidents />} />
           <Route path="/incidents/:id" element={<IncidentPage />} />
           <Route path="/deploys" element={<Deploys />} />
-          <Route path="/agents" element={<div className="container"><AgentTraces /></div>} />
-          <Route path="/firewall" element={<div className="container"><Firewall /></div>} />
+          <Route path="/agents" element={<AgentTraces />} />
+          <Route path="/firewall" element={<Firewall />} />
           <Route path="*" element={<div className="page"><h1>Not found</h1><p className="quiet-note"><Link to="/">Back to the overview</Link></p></div>} />
         </Routes>
       </main>

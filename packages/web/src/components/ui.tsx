@@ -1,10 +1,15 @@
 import { useId, type ReactNode } from 'react';
 import type { CheckStatus, IncidentStatus, Incident, Verdict } from '@obsurve/core';
 
-type Tone = 'bad' | 'bad-solid' | 'good' | 'info' | 'muted';
+type Tone = 'bad' | 'bad-solid' | 'good' | 'info' | 'warn' | 'muted';
 
 export const Badge = ({ tone, dot, children }: { tone: Tone; dot?: boolean; children: ReactNode }) =>
   <span className={`badge tone-${tone}${dot ? ' dot' : ''}`}>{children}</span>;
+
+/** 12 px stroke icons; decorative, so the text beside one must carry its meaning. */
+export const ICON = { check: 'M2.5 6.5 5 9l4.5-5.5', cross: 'M3.5 3.5l5 5m0-5-5 5', dash: 'M3.5 6h5' };
+export const Icon = ({ d }: { d: string }) =>
+  <svg className="icon" viewBox="0 0 12 12" aria-hidden="true"><path d={d} /></svg>;
 
 // Maps, not object literals: these are indexed by values that arrive over the API.
 const VERDICT = new Map<Verdict, Tone>([['regressed', 'bad'], ['healthy', 'good'], ['watching', 'muted']]);

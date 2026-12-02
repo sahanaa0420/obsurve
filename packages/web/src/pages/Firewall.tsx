@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Badge, Panel } from '../components/ui';
 
 interface CardinalityWarning {
   severity: 'warning' | 'critical';
@@ -20,6 +21,9 @@ interface MetricCardinality {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
 
+// Maps, not object literals: these are indexed by values that arrive over the API.
+const CARDINALITY_TONE = new Map([['unbounded', 'bad'], ['high', 'warn'], ['medium', 'muted'], ['low', 'good']] as const);
+
 export default function Firewall() {
   const [warnings, setWarnings] = useState<CardinalityWarning[]>([]);
   const [metrics, setMetrics] = useState<MetricCardinality[]>([]);
@@ -35,14 +39,14 @@ export default function Firewall() {
           fetch(`${API_BASE_URL}/api/firewall/warnings`),
           fetch(`${API_BASE_URL}/api/firewall/metrics`),
         ]);
-        
+
         if (!warningsRes.ok || !metricsRes.ok) {
           throw new Error('Failed to fetch firewall data');
         }
-        
+
         const warningsData = await warningsRes.json();
         const metricsData = await metricsRes.json();
-        
+
         setWarnings(warningsData);
         setMetrics(metricsData);
       } catch (err) {
@@ -54,181 +58,70 @@ export default function Firewall() {
     fetchFirewallData();
   }, []);
 
-  const getCardinalityColor = (type: string) => {
-    switch (type) {
-      case 'unbounded':
-        return '#fc8181';
-      case 'high':
-        return '#f6ad55';
-      case 'medium':
-        return '#fbd38d';
-      default:
-        return '#9ae6b4';
-    }
-  };
+  const title = <header className="page-head"><h1>Cardinality Firewall</h1></header>;
 
   if (loading) {
-    return (
-      <div>
-        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
-          Cardinality Firewall
-        </h1>
-        <div className="card">
-          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>Loading firewall data...</p>
-        </div>
-      </div>
-    );
+    return <div className="page">{title}<div className="state" role="status"><span className="spinner" aria-hidden="true" />Loading firewall data...</div></div>;
   }
 
   if (error) {
-    return (
-      <div>
-        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
-          Cardinality Firewall
-        </h1>
-        <div className="card">
-          <p style={{ textAlign: 'center', padding: '2rem', color: '#fc8181' }}>
-            Error: {error}
-          </p>
-        </div>
-      </div>
-    );
+    return <div className="page">{title}<div className="state state-error" role="alert"><b>Error:</b> <span>{error}</span></div></div>;
   }
 
   if (warnings.length === 0 && metrics.length === 0) {
     return (
-      <div>
-        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
-          Cardinality Firewall
-        </h1>
-        <div className="card">
-          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>
-            No cardinality data yet. Send metrics to <code>http://localhost:4318</code> to see analysis.
-          </p>
-        </div>
+      <div className="page">
+        {title}
+        <p className="quiet-note">No cardinality data yet. Send metrics to <code>http://localhost:4318</code> to see analysis.</p>
       </div>
     );
   }
 
   return (
-    <div>
-      <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
-        Cardinality Firewall
-      </h1>
+    <div className="page">
+      {title}
 
-      <div className="card">
-        <div className="card-header">
-          <span className="card-title">🚨 Active Warnings</span>
-        </div>
-        {warnings.map((warning, idx) => (
-          <div
-            key={idx}
-            style={{
-              padding: '1rem',
-              marginBottom: '0.75rem',
-              background: warning.severity === 'critical' ? '#742a2a' : '#744210',
-              borderRadius: '6px',
-              borderLeft: '3px solid',
-              borderLeftColor: warning.severity === 'critical' ? '#fc8181' : '#fbd38d',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-              <span className={`badge badge-${warning.severity === 'critical' ? 'error' : 'warning'}`}>
-                {warning.severity.toUpperCase()}
-              </span>
-              <span style={{ fontSize: '0.875rem', color: '#a0aec0' }}>
-                {warning.metric} / {warning.attribute}
-              </span>
-            </div>
-            <p style={{ marginBottom: '0.5rem', fontWeight: '500' }}>{warning.issue}</p>
-            <p style={{ fontSize: '0.875rem', color: '#cbd5e0' }}>
-              💡 {warning.recommendation}
-            </p>
-          </div>
-        ))}
-      </div>
-
-      <div className="card">
-        <div className="card-header">
-          <span className="card-title">Metric Cardinality Analysis</span>
-        </div>
-        {metrics.map((metric, idx) => (
-          <div
-            key={idx}
-            style={{
-              padding: '1rem',
-              marginBottom: '1rem',
-              background: '#252b4a',
-              borderRadius: '6px',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
-              <h3 style={{ fontSize: '1.125rem', fontWeight: '600' }}>{metric.name}</h3>
-              <div className="stat">
-                <div className="stat-value" style={{ fontSize: '1.25rem' }}>
-                  {metric.currentSeries.toLocaleString()}
+      <Panel title="Active warnings">
+        {warnings.length ? (
+          <ul className="callouts">
+            {warnings.map((warning, idx) => (
+              <li key={idx} className={`callout ${warning.severity === 'critical' ? 'bad' : 'warn'}`}>
+                <div className="callout-head">
+                  <Badge tone={warning.severity === 'critical' ? 'bad' : 'warn'}>{warning.severity.toUpperCase()}</Badge>
+                  <span className="num muted right">{warning.metric} / {warning.attribute}</span>
                 </div>
-                <div className="stat-label">series</div>
+                <p className="strong">{warning.issue}</p>
+                <p className="muted">{warning.recommendation}</p>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="muted">No active warnings.</p>}
+      </Panel>
+
+      {metrics.length > 0 && (
+        <Panel title="Metric cardinality analysis">
+          {metrics.map((metric, idx) => (
+            <div key={idx} className="metric">
+              <div className="metric-head">
+                <h3>{metric.name}</h3>
+                <span className="muted right"><span className="num">{metric.currentSeries.toLocaleString()}</span> series</span>
               </div>
+              <table className="table" aria-label={`Attributes of ${metric.name}`}>
+                <thead><tr><th scope="col">Attribute</th><th scope="col" className="right">Unique values</th><th scope="col" className="right">Cardinality</th></tr></thead>
+                <tbody>
+                  {metric.attributes.map((attr, attrIdx) => (
+                    <tr key={attrIdx}>
+                      <td className="num break">{attr.name}</td>
+                      <td className="right num">{attr.uniqueValues.toLocaleString()}</td>
+                      <td className="right"><Badge tone={CARDINALITY_TONE.get(attr.type) ?? 'muted'}>{attr.type}</Badge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem' }}>
-              {metric.attributes.map((attr, attrIdx) => (
-                <div
-                  key={attrIdx}
-                  style={{
-                    padding: '0.75rem',
-                    background: '#1a1f3a',
-                    borderRadius: '4px',
-                    borderLeft: '3px solid',
-                    borderLeftColor: getCardinalityColor(attr.type),
-                  }}
-                >
-                  <div style={{ fontWeight: '500', marginBottom: '0.25rem' }}>{attr.name}</div>
-                  <div style={{ fontSize: '0.875rem', color: '#a0aec0', marginBottom: '0.25rem' }}>
-                    {attr.uniqueValues.toLocaleString()} unique values
-                  </div>
-                  <span
-                    className="badge"
-                    style={{
-                      background: 'transparent',
-                      color: getCardinalityColor(attr.type),
-                      border: '1px solid',
-                      borderColor: getCardinalityColor(attr.type),
-                      padding: '0.125rem 0.5rem',
-                    }}
-                  >
-                    {attr.type}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="card">
-        <div className="card-header">
-          <span className="card-title">Cost Projection</span>
-        </div>
-        <div className="grid grid-3">
-          <div className="stat">
-            <div className="stat-value">17,400</div>
-            <div className="stat-label">current series</div>
-          </div>
-          <div className="stat">
-            <div className="stat-value" style={{ color: '#fc8181' }}>
-              42,000</div>
-            <div className="stat-label">projected series</div>
-          </div>
-          <div className="stat">
-            <div className="stat-value" style={{ color: '#fbd38d' }}>
-              +$12.45/mo
-            </div>
-            <div className="stat-label">cost impact</div>
-          </div>
-        </div>
-      </div>
+          ))}
+        </Panel>
+      )}
     </div>
   );
 }

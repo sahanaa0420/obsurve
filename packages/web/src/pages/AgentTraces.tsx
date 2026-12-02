@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
+import { Badge, Panel } from '../components/ui';
 
 interface Loop {
   type: string;
@@ -61,185 +62,90 @@ export default function AgentTraces() {
   }, []);
 
   const selected = traces.find((t) => t.traceId === selectedTrace);
+  const title = <header className="page-head"><h1>Agent Flight Recorder</h1></header>;
 
   if (loading) {
-    return (
-      <div>
-        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
-          Agent Flight Recorder
-        </h1>
-        <div className="card">
-          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>Loading traces...</p>
-        </div>
-      </div>
-    );
+    return <div className="page">{title}<div className="state" role="status"><span className="spinner" aria-hidden="true" />Loading traces...</div></div>;
   }
 
   if (error) {
-    return (
-      <div>
-        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
-          Agent Flight Recorder
-        </h1>
-        <div className="card">
-          <p style={{ textAlign: 'center', padding: '2rem', color: '#fc8181' }}>
-            Error: {error}
-          </p>
-        </div>
-      </div>
-    );
+    return <div className="page">{title}<div className="state state-error" role="alert"><b>Error:</b> <span>{error}</span></div></div>;
   }
 
   if (traces.length === 0) {
     return (
-      <div>
-        <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
-          Agent Flight Recorder
-        </h1>
-        <div className="card">
-          <p style={{ textAlign: 'center', padding: '2rem', color: '#a0aec0' }}>
-            No agent traces yet. Send OTLP traces with GenAI semantic conventions to <code>http://localhost:4318</code>.
-          </p>
-        </div>
+      <div className="page">
+        {title}
+        <p className="quiet-note">No agent traces yet. Send OTLP traces with GenAI semantic conventions to <code>http://localhost:4318</code>.</p>
       </div>
     );
   }
 
   return (
-    <div>
-      <h1 style={{ fontSize: '2rem', fontWeight: '700', marginBottom: '2rem' }}>
-        Agent Flight Recorder
-      </h1>
-
-      <div className="grid grid-2">
-        <div className="card">
-          <div className="card-header">
-            <span className="card-title">Recent Traces</span>
-          </div>
-          {traces.map((trace) => (
-            <div
-              key={trace.traceId}
-              style={{
-                padding: '1rem',
-                marginBottom: '0.5rem',
-                background: selectedTrace === trace.traceId ? '#252b4a' : '#1a1f3a',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                border: '1px solid',
-                borderColor: selectedTrace === trace.traceId ? '#4299e1' : 'transparent',
-              }}
-              onClick={() => setSelectedTrace(trace.traceId)}
-            >
-              <h3 style={{ fontSize: '1rem', fontWeight: '600', marginBottom: '0.25rem' }}>
-                {trace.goal}
-              </h3>
-              <p style={{ fontSize: '0.875rem', color: '#a0aec0', marginBottom: '0.5rem' }}>
-                {formatDistanceToNow(trace.spans[0]?.startTime || Date.now(), { addSuffix: true })}
-              </p>
-              {trace.loops.length > 0 && (
-                <span className="badge badge-warning">⚠️ {trace.loops.length} loop(s) detected</span>
-              )}
-            </div>
-          ))}
-        </div>
+    <div className="page">
+      {title}
+      <div className="split">
+        <Panel title="Recent traces">
+          <ul className="trace-list">
+            {traces.map((trace) => (
+              <li key={trace.traceId}>
+                <button type="button" className="trace-item" aria-current={selectedTrace === trace.traceId}
+                  onClick={() => setSelectedTrace(trace.traceId)}>
+                  <span className="goal">{trace.goal}</span>
+                  <span className="muted">{formatDistanceToNow(trace.spans[0]?.startTime || Date.now(), { addSuffix: true })}</span>
+                  {trace.loops.length > 0 && <Badge tone="warn" dot>{trace.loops.length} loop(s) detected</Badge>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Panel>
 
         {selected && (
-          <div>
-            <div className="card">
-              <div className="card-header">
-                <span className="card-title">Trace Details</span>
-              </div>
-              <div style={{ marginBottom: '1rem' }}>
-                <p style={{ marginBottom: '0.5rem' }}>
-                  <strong>Agent:</strong> {selected.agentId}
-                </p>
-                <p style={{ marginBottom: '0.5rem' }}>
-                  <strong>Model:</strong> {selected.model}
-                </p>
-                <p>
-                  <strong>Goal:</strong> {selected.goal}
-                </p>
-              </div>
-
-              <div className="grid grid-3">
-                <div className="stat">
-                  <div className="stat-value">{selected.metrics.totalTokens.toLocaleString()}</div>
-                  <div className="stat-label">total tokens</div>
-                </div>
-                <div className="stat">
-                  <div className="stat-value" style={{ color: '#fc8181' }}>
-                    {selected.metrics.wastedTokens.toLocaleString()}
-                  </div>
-                  <div className="stat-label">wasted tokens</div>
-                </div>
-                <div className="stat">
-                  <div className="stat-value">{selected.metrics.totalCost === null ? 'cost unknown' : `$${selected.metrics.totalCost.toFixed(2)}`}</div>
-                  <div className="stat-label">total cost</div>
-                </div>
-              </div>
-            </div>
+          <div className="stack">
+            <Panel title="Trace details">
+              <dl className="kv">
+                <dt>Agent</dt><dd className="num">{selected.agentId}</dd>
+                <dt>Model</dt><dd className="num">{selected.model}</dd>
+                <dt>Goal</dt><dd>{selected.goal}</dd>
+              </dl>
+              <dl className="figures">
+                <div><dt>total tokens</dt><dd>{selected.metrics.totalTokens.toLocaleString()}</dd></div>
+                <div><dt>wasted tokens</dt><dd className="bad">{selected.metrics.wastedTokens.toLocaleString()}</dd></div>
+                <div><dt>total cost</dt><dd>{selected.metrics.totalCost === null ? 'cost unknown' : `$${selected.metrics.totalCost.toFixed(2)}`}</dd></div>
+              </dl>
+            </Panel>
 
             {selected.loops.length > 0 && (
-              <div className="card">
-                <div className="card-header">
-                  <span className="card-title">⚠️ Loop Detection</span>
-                </div>
-                {selected.loops.map((loop, idx) => (
-                  <div
-                    key={idx}
-                    style={{
-                      padding: '1rem',
-                      marginBottom: '0.75rem',
-                      background: '#742a2a',
-                      borderRadius: '6px',
-                      borderLeft: '3px solid #fc8181',
-                    }}
-                  >
-                    <div style={{ marginBottom: '0.5rem' }}>
-                      <span className="badge badge-error">{loop.type.toUpperCase()} LOOP</span>
-                    </div>
-                    <p style={{ marginBottom: '0.5rem' }}>{loop.description}</p>
-                    <div style={{ display: 'flex', gap: '1rem', fontSize: '0.875rem', color: '#fbb6ce' }}>
-                      <span>Iterations: {loop.iterations}</span>
-                      <span>Wasted: {loop.wastedTokens.toLocaleString()} tokens</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <Panel title="Loop detection">
+                <ul className="callouts">
+                  {selected.loops.map((loop, idx) => (
+                    <li key={idx} className="callout bad">
+                      <div className="callout-head"><Badge tone="bad">{loop.type.toUpperCase()} LOOP</Badge></div>
+                      <p>{loop.description}</p>
+                      <p className="meta">
+                        <span>Iterations: <span className="num">{loop.iterations}</span></span>
+                        <span>Wasted: <span className="num">{loop.wastedTokens.toLocaleString()}</span> tokens</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
             )}
 
-            <div className="card">
-              <div className="card-header">
-                <span className="card-title">Execution Spans</span>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {selected.spans.map((span, idx) => (
-                  <div
-                    key={idx}
-                    style={{
-                      padding: '0.75rem',
-                      background: '#252b4a',
-                      borderRadius: '4px',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                    }}
-                  >
-                    <div>
-                      <span style={{ fontWeight: '500' }}>{span.name}</span>
-                      <span style={{ marginLeft: '0.75rem', fontSize: '0.875rem', color: '#a0aec0' }}>
-                        {span.type}
-                      </span>
-                    </div>
-                    {span.tokens && (
-                      <span style={{ fontSize: '0.875rem', color: '#4299e1' }}>
-                        {span.tokens.toLocaleString()} tokens
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
+            <Panel title="Execution spans">
+              <table className="table" aria-label="Execution spans">
+                <thead><tr><th scope="col">Span</th><th scope="col">Type</th><th scope="col" className="right">Tokens</th></tr></thead>
+                <tbody>
+                  {selected.spans.map((span, idx) => (
+                    <tr key={idx}>
+                      <td className="num break">{span.name}</td>
+                      <td className="muted">{span.type}</td>
+                      <td className="right num">{span.tokens ? span.tokens.toLocaleString() : <span className="muted">—</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Panel>
           </div>
         )}
       </div>

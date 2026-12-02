@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import type { Finding, Incident, IncidentDetail, OpStats, SimilarDetail, SpanRow } from '@obsurve/core';
 import { postJson, useApi } from '../api';
 import { ago, change, clock, count, ms, opLabel, pct, signedMs } from '../format';
-import { Badge, Panel, PageState, SeverityBadge, Stale, StatusBadge } from '../components/ui';
+import { Badge, Icon, ICON, Panel, PageState, SeverityBadge, Stale, StatusBadge } from '../components/ui';
 import TimeBars from '../components/TimeBars';
 import LatencyCompare from '../components/LatencyCompare';
 import Waterfall, { categoryTone } from '../components/Waterfall';
@@ -42,13 +42,13 @@ export default function IncidentPage() {
     <div className="page incident">
       <header className="page-head">
         {crumbs}
-        <div className="badge-row">
-          <StatusBadge status={inc.status} />
-          <SeverityBadge severity={inc.severity} />
-          <Badge tone="muted">{INCIDENT_KIND.get(inc.kind) ?? inc.kind}</Badge>
-        </div>
         <h1>{inc.title}</h1>
         <p className="meta">
+          <span className="badge-row">
+            <StatusBadge status={inc.status} />
+            <SeverityBadge severity={inc.severity} />
+            <Badge tone="muted">{INCIDENT_KIND.get(inc.kind) ?? inc.kind}</Badge>
+          </span>
           <span className="num strong">{inc.service}</span>
           <span>{inc.environment}</span>
           <span className="num">{inc.endpoint}</span>
@@ -94,7 +94,7 @@ export default function IncidentPage() {
           {a.rejected.length ? (
             <ul className="ruled-out">
               {a.rejected.map((r, i) => (
-                <li key={i}><span className="x" aria-hidden="true">✕</span><div><b>{r.claim}</b><span className="muted">{r.reason}</span></div></li>
+                <li key={i}><Icon d={ICON.cross} /><div><b>{r.claim}</b><span className="muted">{r.reason}</span></div></li>
               ))}
             </ul>
           ) : <p className="muted">Nothing could be ruled out from the data available.</p>}
@@ -111,7 +111,7 @@ export default function IncidentPage() {
       </div>
 
       <Panel title="Example requests"
-        sub={<>A <span className="num">{b.version}</span> request near its p50 and a <span className="num">{c.version}</span> request near its p95, on the same time scale. <span className="hit-mark">◆</span> marks operations named in the findings.</>}>
+        sub={<>A <span className="num">{b.version}</span> request near its p50 and a <span className="num">{c.version}</span> request near its p95, on the same time scale. <span className="hit-mark" role="img" aria-label="Diamond" /> marks operations named in the findings.</>}>
         <div className="waterfalls">
           <Waterfall spans={inc.exampleSpans.baseline} service={inc.service} endpoint={inc.endpoint} scaleMs={scaleMs} highlight={highlight} label={b.version} side="base" />
           <Waterfall spans={inc.exampleSpans.candidate} service={inc.service} endpoint={inc.endpoint} scaleMs={scaleMs} highlight={highlight} label={c.version} side="cand" />
@@ -157,7 +157,7 @@ function Stat({ label, before, after, delta, bad, vs }: { label: string; before:
 function SimilarLine({ d }: { d?: SimilarDetail }) {
   if (!d) return null;
   return (
-    <span className="muted">
+    <span className="muted similar-detail">
       {d.service} {d.endpoint} · {d.fixedIn ? `fixed in ${d.fixedIn}` : d.status}{d.lastNote ? ` · note: “${d.lastNote}”` : ''}
     </span>
   );
@@ -200,7 +200,7 @@ function Verification({ inc }: { inc: Incident }) {
           <ul className="confirm-list" aria-label="Findings checked against the fix">
             {causes.map((f, i) => (
               <li key={i} className={confirmed.has(f.op) ? 'yes' : 'no'}>
-                <span aria-hidden="true">{confirmed.has(f.op) ? '✓' : '–'}</span>
+                <Icon d={confirmed.has(f.op) ? ICON.check : ICON.dash} />
                 <span className="num">{opLabel(f.op)}</span>
                 <span className="muted">{confirmed.has(f.op) ? 'back to baseline: confirmed cause' : 'not confirmed'}</span>
               </li>

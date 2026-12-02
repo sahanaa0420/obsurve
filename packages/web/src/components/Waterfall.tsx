@@ -66,7 +66,7 @@ export default function Waterfall({ spans, service, endpoint, scaleMs, highlight
             <li key={s.spanId} className={`wf-row${hit ? ' hit' : ''}${s.isError ? ' err' : ''}`}
               title={`${s.name} · ${s.service} · ${s.category} · ${ms(s.durationMs)} at +${ms(s.startMs - entry.startMs)}`}>
               <span className="wf-name" style={{ paddingLeft: `${Math.min(depth, MAX_INDENT) * 12}px` }}>
-                {hit && <span className="hit-mark" role="img" aria-label="finding">◆</span>}
+                {hit && <span className="hit-mark" role="img" aria-label="finding" />}
                 {s.name}
               </span>
               <span className="wf-track" aria-hidden="true">
