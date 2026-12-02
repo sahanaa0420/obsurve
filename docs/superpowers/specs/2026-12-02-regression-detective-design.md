@@ -131,7 +131,7 @@ Every 30 s (configurable), after profiling settled requests, for each deploy fir
   - **Errors**: two-proportion z-test p < 0.001 **and** error rate up ≥ 1 percentage point.
   - If regressed and no open incident exists for (service, env, endpoint, candidate version): run the comparison engine, create an incident (severity from magnitude: p95 ×≥3 or error +10pp → critical, ×≥2 or +5pp → high, else medium), compute fingerprint + similar incidents, send webhook.
   - Deploy check results stored per endpoint (`watching`, `healthy`, `regressed`, `insufficient_data`) for the UI and `loop status`.
-- **Verification** (no version ordering needed; version strings are often SHAs): an open incident is checked once the bad version has stopped serving that endpoint, meaning it has no requests in the last 10 minutes while other versions have ≥ `minRequests`. The requests now being served are compared with the incident's **frozen baseline**:
+- **Verification** (no version ordering needed; version strings are often SHAs): an open incident is checked once the bad version has stopped serving that endpoint, meaning it is absent from the endpoint's newest 200 requests (data time, so replayed data and clock skew behave) while ≥ `minRequests` newer requests exist. The requests now being served are compared with the incident's **frozen baseline**:
   - Recovered (no regression by the same tests, and p95 within +10% of baseline) and now serving the baseline version → `rolled_back`.
   - Recovered on a different version → `fixed`, with confirmed causes = the findings whose operations returned to baseline levels.
   - Not recovered → stays `open` with a note "still regressed in <version>".
@@ -147,7 +147,7 @@ Every 30 s (configurable), after profiling settled requests, for each deploy fir
 
 ### Notifications
 
-`OBSURVE_WEBHOOK_URL`: POST on incident opened and verified. Slack incoming-webhook URLs (`hooks.slack.com`) get `{ text }`; any other URL gets the incident JSON plus `text`. Failures are logged, never block ingest.
+`OBSURVE_WEBHOOK_URL`: POST on incident opened and verified. Slack incoming-webhook URLs (host `hooks.slack.com`) get `{ text }`; any other URL gets `{ event, text, incident: IncidentSummary, url }`, never samples or span attributes (they can hold SQL and URLs); receivers fetch details through the API. Failures are logged, never block ingest.
 
 ### Security
 
