@@ -12,12 +12,13 @@ export function authMiddleware(token: string | undefined, allowBasic: boolean): 
   if (!token) return (_req, _res, next) => next();
   return (req, res, next) => {
     const h = req.get('authorization') || '';
-    const bearer = /^Bearer (.*)$/.exec(h);
-    const basic = allowBasic ? /^Basic (.*)$/.exec(h) : null;
+    const bearer = /^Bearer (.*)$/i.exec(h);
+    const basic = allowBasic ? /^Basic (.*)$/i.exec(h) : null;
     let supplied: string | undefined = bearer?.[1];
     if (basic) {
       const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
-      supplied = decoded.slice(decoded.indexOf(':') + 1);
+      const i = decoded.indexOf(':');
+      supplied = i < 0 ? undefined : decoded.slice(i + 1);
     }
     if (supplied !== undefined && safeEqual(supplied, token)) return next();
     if (allowBasic) res.setHeader('WWW-Authenticate', 'Basic realm="obsurve"');

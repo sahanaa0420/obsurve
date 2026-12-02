@@ -18,6 +18,9 @@ export interface CompareInput {
   minRequests?: number;
 }
 
+/** A failure caused by the request itself (safe to show to the caller). */
+export class UserError extends Error {}
+
 export interface CompareQuery {
   service: string; environment?: string; endpoint?: string; baseline?: string; candidate?: string;
   sinceMs?: number; limit?: number; minRequests?: number;
@@ -259,7 +262,7 @@ export function loadComparison(storage: Storage, q: CompareQuery): Analysis {
     ?? 'default';
   const rows = (endpoint: string, o: { version?: string; fromMs?: number; toMs?: number }) =>
     storage.listRequests({ service, environment, endpoint, limit, withProfile: true, ...o });
-  const notEnough = (n: number, label: string) => new Error(`Not enough requests: ${n} on ${label} (need ${minRequests})`);
+  const notEnough = (n: number, label: string) => new UserError(`Not enough requests: ${n} on ${label} (need ${minRequests})`);
 
   const finish = (endpoint: string, labels: [string, string], versions: [string, string], baseline: RequestRow[], candidate: RequestRow[]) => {
     const [bFrom, bTo] = startRange(baseline), [cFrom, cTo] = startRange(candidate);
@@ -280,11 +283,11 @@ export function loadComparison(storage: Storage, q: CompareQuery): Analysis {
 
   if (sinceMs === undefined) {
     const latest = deploys.find((d) => d.environment === environment);
-    if (!latest) throw new Error(`No deploys seen for service "${service}"${q.environment === undefined ? '' : ` in ${environment}`}`);
+    if (!latest) throw new UserError(`No deploys seen for service "${service}"${q.environment === undefined ? '' : ` in ${environment}`}`);
     const C = q.candidate ?? latest.version;
     const deployC = storage.getDeploy(service, environment, C);
     const B = q.baseline ?? deployC?.baselineVersion;
-    if (!B) throw new Error(`No baseline version yet for ${service} ${C}`);
+    if (!B) throw new UserError(`No baseline version yet for ${service} ${C}`);
     const endpoint = q.endpoint
       ?? storage.listDeployChecks(service, environment, C).filter((c) => c.status === 'regressed')
         .sort((x, y) => p95Ratio(y.check) - p95Ratio(x.check))[0]?.endpoint

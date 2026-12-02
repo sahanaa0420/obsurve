@@ -4,7 +4,7 @@ import * as path from 'path';
 import { Storage } from './storage';
 import { LoopDetector } from './loop-detector';
 import { authMiddleware } from './auth';
-import { loadComparison } from './compare';
+import { loadComparison, UserError } from './compare';
 import { incidentSummary } from './incident';
 import { DeployCheckRow, DeployRow, IncidentSummary, Verdict } from './types';
 
@@ -35,7 +35,7 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
   const auth = authMiddleware(opts.token, true);
 
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'obsurve-api' }));
-  app.use('/api', auth);
+  app.use(auth); // API and UI alike; Basic lets browsers prompt natively
 
   const deployWithChecks = (d: DeployRow) => {
     const checks = storage.listDeployChecks(d.service, d.environment, d.version);
@@ -50,7 +50,7 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
         if (!res.headersSent) res.json(out);
       } catch (error) {
         console.error(`API error on ${req.path}:`, error);
-        res.status(500).json({ error: `Failed to fetch ${req.path}` });
+        res.status(500).json({ error: 'Internal error' });
       }
     });
   };
@@ -60,8 +60,9 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
     const now = Date.now();
     const deploys = storage.listDeploys(); // newest first
     const open = storage.listIncidents(100, { status: 'open' });
-    const ids = new Set(open.map((i) => i.id));
-    const recent = storage.listIncidents(10).filter((i) => !ids.has(i.id));
+    // no "not open" filter in storage: take 10 of each closed status, newest 10 overall
+    const recent = [...storage.listIncidents(10, { status: 'fixed' }), ...storage.listIncidents(10, { status: 'rolled_back' })]
+      .sort((a, b) => b.timestamp - a.timestamp).slice(0, 10);
     return {
       services: storage.activeServices(now - DAY).map((s) => {
         const d = deploys.find((x) => x.service === s.service && x.environment === s.environment);
@@ -83,7 +84,8 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
       if (!incident) return notFound(res, 'Incident');
       const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
       if (text.length < 1 || text.length > 2000) return void res.status(400).json({ error: 'Note text must be 1-2000 characters' });
-      const updated = { ...incident, notes: [...incident.notes, { atMs: Date.now(), text }] };
+      // ponytail: read-modify-write; a concurrent writer in another process can lose a note. Add an atomic append if that matters.
+      const updated = { ...incident, notes: [...(incident.notes ?? []), { atMs: Date.now(), text }] };
       storage.saveIncident(updated);
       res.json(updated);
     } catch (error) {
@@ -107,7 +109,9 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
         baseline: str(q.baseline), candidate: str(q.candidate), sinceMs,
       }));
     } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : 'Comparison failed' });
+      if (error instanceof UserError) return void res.status(400).json({ error: error.message });
+      console.error('API error on compare:', error);
+      res.status(500).json({ error: 'Internal error' });
     }
   });
 

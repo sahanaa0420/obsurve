@@ -62,6 +62,29 @@ it('requires the token except on /api/health', async () => {
   expect(denied.headers.get('access-control-allow-origin')).toBeNull();
 });
 
+it('accepts lowercase schemes and rejects bad Basic credentials', async () => {
+  await start({ token: 't' });
+  const basic = (c: string) => ({ authorization: `Basic ${Buffer.from(c).toString('base64')}` });
+  expect((await get('/api/status', { authorization: 'bearer t' })).status).toBe(200);
+  expect((await get('/api/status', { authorization: `basic ${Buffer.from('x:t').toString('base64')}` })).status).toBe(200);
+  expect((await get('/api/status', basic('x:wrong'))).status).toBe(401);
+  expect((await get('/api/status', basic('t'))).status).toBe(401);
+  expect((await get('/api/status', { authorization: 'Basic !!!' })).status).toBe(401);
+});
+
+it('protects the UI with the token too', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'obsurve-web-'));
+  dirs.push(dir);
+  fs.writeFileSync(path.join(dir, 'index.html'), '<html>app</html>');
+  await start({ token: 't', webDir: dir });
+  const denied = await get('/');
+  expect(denied.status).toBe(401);
+  expect(denied.headers.get('www-authenticate')).toBe('Basic realm="obsurve"');
+  expect((await get('/incidents/INC-0001')).status).toBe(401);
+  expect((await get('/', { authorization: `Basic ${Buffer.from('x:t').toString('base64')}` })).status).toBe(200);
+  expect((await get('/api/health')).status).toBe(200);
+});
+
 it('reports status with the regressed deploy and the open incident first', async () => {
   await start();
   const s = await (await get('/api/status')).json();
@@ -91,6 +114,22 @@ it('serves incidents and notes', async () => {
   const bad = await fetch(`${base}/api/incidents/INC-0001/note`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' });
   expect(bad.status).toBe(400);
   expect(await bad.text()).not.toMatch(/at .*\.js/);
+});
+
+it('hides internal compare errors behind a 500 and logs them', async () => {
+  await start();
+  const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const orig = t.storage.listDeploys;
+  t.storage.listDeploys = () => { throw new Error('SQLITE_CORRUPT secret'); };
+  try {
+    const r = await get('/api/compare?service=checkout');
+    expect(r.status).toBe(500);
+    expect(await r.json()).toEqual({ error: 'Internal error' });
+    expect(spy).toHaveBeenCalled();
+  } finally {
+    t.storage.listDeploys = orig;
+    spy.mockRestore();
+  }
 });
 
 it('compares and serves spans', async () => {
