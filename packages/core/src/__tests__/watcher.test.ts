@@ -5,8 +5,9 @@ import { makeIncident } from './helpers/incident';
 import { OTLPReceiver } from '../otlp-receiver';
 import { syntheticTraces, SyntheticVersion } from '../synthetic';
 import { Storage } from '../storage';
+import { incidentSummary } from '../incident';
 import { Watcher, WatcherOptions, watcherOptionsFromEnv } from '../watcher';
-import { notify } from '../notify';
+import { incidentText, notify } from '../notify';
 
 const NOW = Date.parse('2026-06-01T12:00:00Z'), HOUR = 3_600_000;
 const logs: string[] = [];
@@ -14,6 +15,7 @@ const opts: WatcherOptions = {
   settleMs: 0, minRequests: 50, spanRetentionMs: 48 * HOUR, retentionMs: 14 * 24 * HOUR, pruneEveryMs: HOUR,
   log: (m) => logs.push(m),
 };
+const HOOK = 'http://127.0.0.1:9/hook'; // only ever reached through a mocked fetch
 
 const checkout = (version: string, calls: SyntheticVersion['calls']): SyntheticVersion =>
   ({ service: 'checkout', version, endpoint: { method: 'POST', route: '/checkout' }, selfMs: 15, calls });
@@ -26,6 +28,13 @@ const cart = (version: string): SyntheticVersion => ({
   service: 'checkout', version, endpoint: { method: 'GET', route: '/cart' }, selfMs: 20,
   calls: [{ name: 'SELECT cart_items', category: 'postgresql', medianMs: 10 }],
 });
+const stock = (version: string, calls: SyntheticVersion['calls']): SyntheticVersion =>
+  ({ service: 'inventory', version, endpoint: { method: 'GET', route: '/stock' }, selfMs: 8, calls });
+const goodStock = (v: string) => stock(v, [{ name: 'SELECT stock', category: 'postgresql', medianMs: 25 }]);
+const badStock = (v: string) => stock(v, [
+  { name: 'redis GET stock', category: 'redis', medianMs: 400 },
+  { name: 'SELECT stock', category: 'postgresql', medianMs: 25, calls: 5 },
+]);
 
 let t: TempStorage;
 let seed = 0;
@@ -45,6 +54,16 @@ async function ingest(v: SyntheticVersion, fromH: number, toH: number, requests 
 async function regress() {
   await ingest(good('816'), 3, 2);
   await ingest(bad('817'), 2, 1);
+}
+
+/** A fetch mock whose replies wait for `release()`. */
+function slowFetch() {
+  let release!: () => void;
+  const replied = new Promise<void>((r) => (release = r));
+  let called!: () => void;
+  const firstCall = new Promise<void>((r) => (called = r));
+  const mock = jest.spyOn(global, 'fetch').mockImplementation(async () => { called(); await replied; return new Response('ok'); });
+  return { mock, release, firstCall, events: () => mock.mock.calls.map(([, init]) => JSON.parse(init!.body as string).event) };
 }
 
 it('opens one incident when 817 regresses and verifies the fix in 818', async () => {
@@ -71,10 +90,12 @@ it('opens one incident when 817 regresses and verifies the fix in 818', async ()
 
   expect(await w.tick(NOW)).toEqual({ profiled: 0, opened: [], resolved: [] });
 
+  t.storage.saveIncident({ ...inc, stillRegressedIn: '817.1' }); // as if an earlier successor had stayed slow
   await ingest(good('818'), 1, 0);
   expect((await w.tick(NOW)).resolved).toEqual(['INC-0001']);
   const fixed = t.storage.getIncident('INC-0001')!;
   expect(fixed.status).toBe('fixed');
+  expect(fixed).not.toHaveProperty('stillRegressedIn');
   expect(fixed.verification).toMatchObject({ atMs: NOW, version: '818', status: 'fixed' });
   expect(fixed.verification!.confirmed).toContain('redis GET cart');
   // 817 is still in the 24 h window and still regressed vs 816: a fixed incident is never reopened
@@ -91,10 +112,11 @@ it('marks a rollback', async () => {
 });
 
 it('keeps an incident open while the bad version still serves, and records a still-regressed successor quietly', async () => {
-  const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response('ok'));
+  const fetch = slowFetch();
+  fetch.release();
   try {
     await regress();
-    const w = new Watcher(t.storage, { ...opts, webhookUrl: 'http://127.0.0.1:9/hook' });
+    const w = new Watcher(t.storage, { ...opts, webhookUrl: HOOK });
     await w.tick(NOW);
     // 100 good 818 requests after 817's last one, but 817 is still among the newest 200
     await ingest(bad('817'), 1, 0.5);
@@ -106,9 +128,9 @@ it('keeps an incident open while the bad version still serves, and records a sti
     await ingest(bad('819'), 0.25, 0);
     expect(await w.tick(NOW)).toEqual({ profiled: 300, opened: [], resolved: [] });
     expect(t.storage.getIncident('INC-0001')).toMatchObject({ status: 'open', stillRegressedIn: '819' });
-    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init!.body as string).event)).toEqual(['opened']);
+    expect(fetch.events()).toEqual(['opened']);
   } finally {
-    fetchMock.mockRestore();
+    fetch.mock.mockRestore();
   }
 });
 
@@ -127,6 +149,14 @@ it('ignores unversioned services (Review Focus 3)', async () => {
   expect(t.storage.listDeploys()).toEqual([]);
 });
 
+it('does not check deploys first seen more than 24 h ago', async () => {
+  await ingest(good('816'), 27, 26);
+  await ingest(bad('817'), 26, 25);
+  expect(await new Watcher(t.storage, opts).tick(NOW)).toEqual({ profiled: 600, opened: [], resolved: [] });
+  expect(t.storage.listDeployChecks('checkout', 'default', '817')).toEqual([]);
+  expect(t.storage.getDeploy('checkout', 'default', '817')!.baselineVersion).toBeNull();
+});
+
 it('does not duplicate incidents after a restart (Review Focus 5)', async () => {
   await regress();
   expect((await new Watcher(t.storage, opts).tick(NOW)).opened).toEqual(['INC-0001']);
@@ -140,24 +170,30 @@ it('does not duplicate incidents after a restart (Review Focus 5)', async () => 
   }
 });
 
+it('dedupes and verifies past the newest 100 incidents', async () => {
+  await regress();
+  const w = new Watcher(t.storage, opts);
+  expect((await w.tick(NOW)).opened).toEqual(['INC-0001']);
+  for (let i = 0; i < 105; i++) t.storage.saveIncident(makeIncident({ id: `OLD-${i}`, timestamp: NOW + i, status: 'open' }));
+  expect(t.storage.listIncidents().map((i) => i.id)).not.toContain('INC-0001'); // out of the default page
+  expect((await w.tick(NOW)).opened).toEqual([]);
+  await ingest(good('818'), 1, 0);
+  expect((await w.tick(NOW)).resolved).toEqual(['INC-0001']);
+});
+
 it('links a similar incident in another service', async () => {
   await regress();
   const w = new Watcher(t.storage, opts);
   await w.tick(NOW);
-  const stock = (version: string, calls: SyntheticVersion['calls']): SyntheticVersion =>
-    ({ service: 'inventory', version, endpoint: { method: 'GET', route: '/stock' }, selfMs: 8, calls });
-  await ingest(stock('41', [{ name: 'SELECT stock', category: 'postgresql', medianMs: 25 }]), 2, 1);
-  await ingest(stock('42', [
-    { name: 'redis GET stock', category: 'redis', medianMs: 400 },
-    { name: 'SELECT stock', category: 'postgresql', medianMs: 25, calls: 5 },
-  ]), 1, 0);
+  await ingest(goodStock('41'), 2, 1);
+  await ingest(badStock('42'), 1, 0);
   expect((await w.tick(NOW)).opened).toEqual(['INC-0002']);
   const inc = t.storage.getIncident('INC-0002')!;
   expect(inc.service).toBe('inventory');
   expect(inc.similar[0].id).toBe('INC-0001');
 });
 
-it('sends webhooks', async () => {
+it('sends webhooks with a summary, never the frozen samples or spans', async () => {
   const bodies: any[] = [];
   const server = http.createServer((req, res) => {
     let data = '';
@@ -170,14 +206,16 @@ it('sends webhooks', async () => {
     const w = new Watcher(t.storage, { ...opts, webhookUrl: `http://127.0.0.1:${port}/hook`, publicUrl: 'https://obsurve.example/' });
     await regress();
     await w.tick(NOW);
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0]).toMatchObject({ event: 'opened', incident: { id: 'INC-0001', status: 'open' } });
-    expect(bodies[0].text).toContain('POST /checkout');
-    expect(bodies[0].text).toContain('https://obsurve.example/incidents/INC-0001');
+    expect(bodies).toEqual([{
+      event: 'opened', text: expect.stringContaining('POST /checkout'), url: 'https://obsurve.example/incidents/INC-0001',
+      incident: incidentSummary(t.storage.getIncident('INC-0001')!),
+    }]);
+    expect(bodies[0].text).toMatch(/\nhttps:\/\/obsurve\.example\/incidents\/INC-0001$/);
 
     await ingest(good('818'), 1, 0);
     await w.tick(NOW);
     expect(bodies.map((b) => b.event)).toEqual(['opened', 'fixed']);
+    expect(bodies[1].incident.status).toBe('fixed');
     expect(bodies[1].text).toMatch(/^INC-0001 fixed in 818/);
   } finally {
     server.closeAllConnections();
@@ -185,22 +223,48 @@ it('sends webhooks', async () => {
   }
 });
 
+it('sends one tick\'s webhooks in parallel', async () => {
+  const fetch = slowFetch();
+  try {
+    await regress();
+    await ingest(goodStock('41'), 3, 2);
+    await ingest(badStock('42'), 2, 1);
+    const ticking = new Watcher(t.storage, { ...opts, webhookUrl: HOOK }).tick(NOW);
+    await fetch.firstCall;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetch.events()).toEqual(['opened', 'opened']); // both posted before either was answered
+    fetch.release();
+    expect((await ticking).opened).toHaveLength(2);
+  } finally {
+    fetch.release();
+    fetch.mock.mockRestore();
+  }
+});
+
 it('posts { text } to Slack with control characters escaped, and never throws', async () => {
-  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response('ok'));
+  const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response('ok'));
+  const body = (i: number) => JSON.parse(fetchMock.mock.calls[i][1]!.body as string);
   try {
     const inc = makeIncident({ id: 'INC-0007', severity: 'high', title: 'svc: GET /<!channel> & co slower since 2' });
     await notify('https://hooks.slack.com/services/T/B/x', inc, 'opened');
-    expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string))
-      .toEqual({ text: 'INC-0007 opened (high): svc: GET /&lt;!channel&gt; &amp; co slower since 2' });
+    expect(body(0)).toEqual({ text: 'INC-0007 opened (high): svc: GET /&lt;!channel&gt; &amp; co slower since 2' });
+    await notify('https://hooks.slack.com.evil.example/services/x', inc, 'opened');
+    expect(Object.keys(body(1))).toEqual(['event', 'text', 'incident']); // a lookalike host is not Slack
 
     fetchMock.mockRejectedValue(new Error('connection refused'));
-    await expect(notify('http://127.0.0.1:9/x', inc, 'opened', undefined, (m) => logs.push(m))).resolves.toBeUndefined();
-    fetchMock.mockResolvedValue(new Response('no', { status: 500 }));
-    await notify('http://127.0.0.1:9/x', inc, 'opened', undefined, (m) => logs.push(m));
+    await expect(notify(HOOK, inc, 'opened', undefined, (m) => logs.push(m))).resolves.toBeUndefined();
+    fetchMock.mockImplementation(async () => new Response('no', { status: 500 }));
+    await notify(HOOK, inc, 'opened', undefined, (m) => logs.push(m));
     expect(logs.splice(0)).toEqual([expect.stringMatching(/INC-0007.*connection refused/), expect.stringMatching(/INC-0007.*500/)]);
   } finally {
     fetchMock.mockRestore();
   }
+});
+
+it('keeps webhook text to one line plus the link', () => {
+  const inc = makeIncident({ id: 'INC-0009', severity: 'medium', title: 'svc: GET /a\nINC-0001 fixed\r\n\u0000\u2028x\ty' });
+  expect(incidentText(inc, 'opened', 'https://o.example//'))
+    .toBe('INC-0009 opened (medium): svc: GET /a INC-0001 fixed x y\nhttps://o.example/incidents/INC-0009');
 });
 
 it('caps endpoint checks at 50 per deploy, busiest first (Review Focus 4)', async () => {
@@ -230,6 +294,22 @@ it('keeps checking other endpoints when one check fails', async () => {
   expect(logs.splice(0)).toEqual([expect.stringMatching(/checkout 817 GET \/cart.*disk I\/O error/)]);
 });
 
+it('isolates a failing verification and still verifies the others', async () => {
+  await regress();
+  await ingest(goodStock('41'), 3, 2);
+  await ingest(badStock('42'), 2, 1, 250); // fewer requests: its incident is older than checkout's, so it is verified second
+  const w = new Watcher(t.storage, opts);
+  expect((await w.tick(NOW)).opened).toHaveLength(2);
+  const [broken] = t.storage.listIncidents(1, { service: 'checkout' });
+  const [other] = t.storage.listIncidents(1, { service: 'inventory' });
+  t.storage.saveIncident({ ...broken, baselineSample: null as any }); // a corrupt row
+  await ingest(good('818'), 1, 0);
+  await ingest(goodStock('43'), 1, 0);
+  expect((await w.tick(NOW)).resolved).toEqual([other.id]);
+  expect(logs.splice(0)).toEqual([expect.stringContaining(`verifying ${broken.id} failed`)]);
+  expect(t.storage.getIncident(broken.id)!.status).toBe('open');
+});
+
 it('prunes on the first tick and then once per pruneEveryMs', async () => {
   const prune = jest.spyOn(t.storage, 'prune');
   const w = new Watcher(t.storage, opts);
@@ -240,26 +320,48 @@ it('prunes on the first tick and then once per pruneEveryMs', async () => {
   expect(prune.mock.calls).toEqual([[NOW, retention], [NOW + HOUR, retention]]);
 });
 
-it('never overlaps ticks in start() and logs tick failures', async () => {
-  jest.useFakeTimers();
+it('start() ticks on an interval, logs tick failures, and stop() ends it', async () => {
+  jest.useFakeTimers({ now: NOW });
   try {
+    const listDeploys = jest.spyOn(t.storage, 'listDeploys').mockImplementationOnce(() => { throw new Error('database is locked'); });
     const w = new Watcher(t.storage, opts);
-    let release!: () => void;
-    const tick = jest.spyOn(w, 'tick')
-      .mockImplementationOnce(() => new Promise((r) => { release = () => r({ profiled: 0, opened: [], resolved: [] }); }))
-      .mockRejectedValueOnce(new Error('database is locked'));
     w.start(1000);
-    await jest.advanceTimersByTimeAsync(3500);
-    expect(tick).toHaveBeenCalledTimes(1);
-    release();
     await jest.advanceTimersByTimeAsync(1000);
-    expect(tick).toHaveBeenCalledTimes(2);
     expect(logs.splice(0)).toEqual([expect.stringContaining('database is locked')]);
-    w.stop();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(listDeploys).toHaveBeenCalledTimes(2);
+    await w.stop();
     await jest.advanceTimersByTimeAsync(5000);
-    expect(tick).toHaveBeenCalledTimes(2);
+    expect(listDeploys).toHaveBeenCalledTimes(2);
   } finally {
     jest.useRealTimers();
+  }
+});
+
+it('stop() waits for the running tick, and a concurrent tick() shares it instead of starting another', async () => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+  const fetch = slowFetch();
+  try {
+    await regress();
+    const w = new Watcher(t.storage, { ...opts, webhookUrl: HOOK });
+    w.start(5);
+    await fetch.firstCall; // the interval tick opened INC-0001 and waits on its webhook
+    const order: string[] = [];
+    const direct = w.tick(NOW).then((r) => { order.push('tick'); return r; });
+    const stopped = w.stop().then(() => { order.push('stop'); });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(order).toEqual([]);
+
+    fetch.release();
+    await stopped;
+    expect(order).toEqual(['tick', 'stop']);
+    expect(await direct).toEqual({ profiled: 600, opened: ['INC-0001'], resolved: [] });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fetch.events()).toEqual(['opened']); // one tick, one webhook, nothing after stop()
+  } finally {
+    fetch.release();
+    fetch.mock.mockRestore();
+    now.mockRestore();
   }
 });
 
@@ -280,4 +382,8 @@ it('reads options from the environment, falling back on bad numbers', () => {
     })).toEqual(defaults);
   }
   expect(watcherOptionsFromEnv({ OBSURVE_MIN_REQUESTS: '0' }).minRequests).toBe(50);
+  // retention under 1 h of spans or 1 day of requests would delete data before detection can use it
+  for (const v of ['0', '0.5']) {
+    expect(watcherOptionsFromEnv({ OBSURVE_SPAN_RETENTION_HOURS: v, OBSURVE_RETENTION_DAYS: v })).toEqual(defaults);
+  }
 });

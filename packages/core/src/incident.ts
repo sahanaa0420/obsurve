@@ -1,6 +1,6 @@
-import { Analysis, CausalNode, Finding, Incident, OpStats, RegressionCheck, RequestRow } from './types';
+import { Analysis, CausalNode, Finding, Incident, IncidentSummary, OpStats, RegressionCheck, RequestRow } from './types';
 import { IncidentGenome } from './genome';
-import { isRecovered, Sample } from './detect';
+import { isRecovered, toSample } from './detect';
 import { opStats } from './compare';
 import { quantile } from './stats';
 import { formatMs, formatPct } from './report';
@@ -42,10 +42,11 @@ export function causalChain(a: Analysis): CausalNode[] {
   return [deploy, ...causes, symptom];
 }
 
-const sample = (rows: RequestRow[]): Sample => {
-  const newest = [...rows].sort((x, y) => x.startMs - y.startMs).slice(-SAMPLE_CAP);
-  return { durations: newest.map((r) => r.durationMs), errors: newest.filter((r) => r.isError).length };
-};
+/** The shareable headline fields: no frozen samples, spans or analysis. */
+export function incidentSummary(i: Incident): IncidentSummary {
+  const { id, title, timestamp, severity, status, service, environment, endpoint, baselineVersion, candidateVersion, similar } = i;
+  return { id, title, timestamp, severity, status, service, environment, endpoint, baselineVersion, candidateVersion, similar };
+}
 
 export function buildIncident(args: {
   id: string; analysis: Analysis; baseline: RequestRow[]; candidate: RequestRow[];
@@ -59,7 +60,7 @@ export function buildIncident(args: {
     service: a.service, environment: a.environment, endpoint: a.endpoint,
     baselineVersion: a.baseline.version, candidateVersion: a.candidate.version, kind: kindOf(a.check),
     fingerprint: genome.generateFingerprint(chain), causalChain: chain, analysis: a,
-    baselineSample: sample(args.baseline), candidateSample: sample(args.candidate),
+    baselineSample: toSample(args.baseline, SAMPLE_CAP), candidateSample: toSample(args.candidate, SAMPLE_CAP),
     exampleSpans: args.exampleSpans, similar: [], notes: [],
   };
   incident.similar = genome.findSimilarIncidents(incident, args.past.filter((p) => p.id !== id)).slice(0, 3)
@@ -91,7 +92,7 @@ export function verifyIncident(incident: Incident, current: RequestRow[], atMs: 
   let version = newest?.version ?? '', best = 0;
   for (const [v, n] of counts) if (n > best || (n === best && v === newest?.version)) { version = v; best = n; }
 
-  const s = sample(current);
+  const s = toSample(current, SAMPLE_CAP);
   if (!isRecovered(incident.baselineSample, s, minRequests)) return { status: 'open', stillRegressedIn: version };
   const status = current.every((r) => r.version === incident.baselineVersion) ? 'rolled_back' : 'fixed';
   return {

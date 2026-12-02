@@ -79,6 +79,7 @@ export class Storage {
         duration_ms REAL NOT NULL, is_error INTEGER NOT NULL, profile TEXT NOT NULL, PRIMARY KEY (trace_id, span_id));
       CREATE INDEX IF NOT EXISTS idx_requests_lookup ON requests(service, environment, endpoint, version, start_ms);
       CREATE INDEX IF NOT EXISTS idx_requests_start ON requests(start_ms);
+      CREATE INDEX IF NOT EXISTS idx_requests_endpoint_time ON requests(service, environment, endpoint, start_ms);
       CREATE TABLE IF NOT EXISTS deploys (service TEXT NOT NULL, environment TEXT NOT NULL, version TEXT NOT NULL,
         baseline_version TEXT, first_seen_ms REAL NOT NULL, last_seen_ms REAL NOT NULL, resource TEXT NOT NULL,
         PRIMARY KEY (service, environment, version));

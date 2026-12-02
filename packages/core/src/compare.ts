@@ -1,7 +1,7 @@
 import type { Storage } from './storage';
 import { Analysis, Change, Finding, FindingKind, OpStats, RegressionCheck, Rejection, RequestRow, SideSummary } from './types';
 import { mean, quantile, twoProportionGreaterP } from './stats';
-import { checkRegression, DETECTION } from './detect';
+import { checkRegression, DETECTION, toSample } from './detect';
 import { cleanResource } from './span-meta';
 import { formatMs, formatPct } from './report';
 
@@ -131,8 +131,7 @@ function closestTraceId(rows: RequestRow[], ms: number): string | undefined {
 export function compareRequests(input: CompareInput): Analysis {
   const { baseline: bRows, candidate: cRows } = input;
   const baseline = side(input.baselineVersion, bRows), candidate = side(input.candidateVersion, cRows);
-  const sample = (rows: RequestRow[]) => ({ durations: rows.map((r) => r.durationMs), errors: errorCount(rows) });
-  const check = checkRegression(sample(bRows), sample(cRows), input.minRequests);
+  const check = checkRegression(toSample(bRows), toSample(cRows), input.minRequests);
   const totalDeltaMs = candidate.meanMs - baseline.meanMs;
 
   const B = opStats(bRows), C = opStats(cRows);

@@ -1,7 +1,13 @@
-import { RegressionCheck } from './types';
+import { RegressionCheck, RequestRow } from './types';
 import { mean, quantile, mannWhitneyGreaterP, binomialGreaterP, twoProportionGreaterP } from './stats';
 
 export interface Sample { durations: number[]; errors: number }
+
+/** Durations (oldest first) and error count of requests; with `cap`, only the newest `cap`. */
+export function toSample(rows: RequestRow[], cap = Infinity): Sample {
+  const kept = [...rows].sort((x, y) => x.startMs - y.startMs).slice(-cap);
+  return { durations: kept.map((r) => r.durationMs), errors: kept.filter((r) => r.isError).length };
+}
 
 export const DETECTION = {
   alpha: 0.001, minRequests: 50, medianRise: 0.2, p95Rise: 0.2, minAbsMs: 5,
