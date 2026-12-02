@@ -7,7 +7,7 @@ export interface SyntheticCall {
   medianMs: number;
   calls?: number;
   errorRate?: number;
-  /** Downstream service: emits a CLIENT span here plus a SERVER span in that service. */
+  /** Downstream service: emits a CLIENT span here plus a SERVER span in that service. The call name is split on its first space into method and route for the downstream SERVER span. */
   service?: string;
 }
 
@@ -38,7 +38,10 @@ export function syntheticTraces(
 ): OTLPTrace {
   const rand = seededRandom(opts.seed);
   const env = v.environment ?? 'default';
-  const seedHex = hex(opts.seed >>> 0, 8);
+  // ids mix a hash of service/version/route with the seed so versions sharing a seed never collide
+  let h = 2166136261;
+  for (const ch of `${v.service}\0${v.version}\0${env}\0${v.endpoint.method} ${v.endpoint.route}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  const seedHex = hex((h ^ Math.imul(opts.seed, 2654435761)) >>> 0, 8);
   const main: Span[] = [];
   const downstream = new Map<string, Span[]>();
   let spanCounter = 0;

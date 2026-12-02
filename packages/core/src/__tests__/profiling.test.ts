@@ -57,3 +57,28 @@ it('is deterministic', () => {
   expect(JSON.stringify(gen())).toBe(JSON.stringify(gen()));
   expect(JSON.stringify(gen())).not.toBe(JSON.stringify(gen(v, 2)));
 });
+
+it('same seed, different versions share no trace ids', () => {
+  const ids = (x: SyntheticVersion) => new Set(gen(x).resourceSpans.flatMap((r) => r.scopeSpans![0].spans!.map((sp) => sp.traceId)));
+  const a = ids(v), b = ids({ ...v, version: '2' });
+  expect([...a].filter((i) => b.has(i))).toHaveLength(0);
+});
+
+it('a failing entry gets a self-only profile, is marked, and does not abort the batch', async () => {
+  await rx.ingestTraces(gen());
+  const real = t.storage.getTraceSpans.bind(t.storage);
+  const bad = t.storage.unprofiledEntries(T0 + 120_000, 1)[0].traceId;
+  jest.spyOn(t.storage, 'getTraceSpans').mockImplementation((ids) => real(ids).map((s) =>
+    s.traceId === bad && s.parentSpanId ? Object.defineProperty({ ...s }, 'parentSpanId', { get() { throw new Error('boom'); } }) : s));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  expect(profileSettled(t.storage, T0 + 120_000, 20_000)).toBe(100);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn.mock.calls[0][0]).toContain(bad);
+  const rows = list();
+  expect(rows).toHaveLength(100);
+  const f = rows.find((r) => r.traceId === bad)!;
+  expect(Object.keys(f.profile!)).toEqual(['self:POST /checkout']);
+  expect(f.profile!['self:POST /checkout'][0]).toBe(f.durationMs);
+  expect(t.storage.unprofiledEntries(T0 + 120_000, 1000)).toHaveLength(0);
+  warn.mockRestore();
+});

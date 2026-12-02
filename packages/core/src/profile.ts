@@ -55,7 +55,7 @@ export function buildProfile(entry: SpanRow, traceSpans: SpanRow[]): Profile {
   return Object.assign(Object.create(null) as Profile, Object.fromEntries(ops));
 }
 
-/** Profiles entry spans that ended before `nowMs - settleMs`. A failing entry is saved with an empty profile so it is never retried. */
+/** Profiles entry spans that ended before `nowMs - settleMs`. A failing entry is saved with a self-only profile so it is never retried. */
 export function profileSettled(storage: Storage, nowMs: number, settleMs: number, limit = 5000): number {
   const entries = storage.unprofiledEntries(nowMs - settleMs, limit);
   if (!entries.length) return 0;
@@ -64,7 +64,13 @@ export function profileSettled(storage: Storage, nowMs: number, settleMs: number
     (byTrace.get(s.traceId) ?? byTrace.set(s.traceId, []).get(s.traceId)!).push(s);
   const rows: RequestRow[] = entries.map((e) => {
     let profile: Profile;
-    try { profile = buildProfile(e, byTrace.get(e.traceId) ?? [e]); } catch { profile = Object.create(null); }
+    try { profile = buildProfile(e, byTrace.get(e.traceId) ?? [e]); } catch (err) {
+      // self-only fallback keeps attributions summing to durationMs; still marked profiled so it is not retried
+      console.warn(`profileSettled: profiling failed for trace ${e.traceId} span ${e.spanId}: ${(err as Error).message}`);
+      profile = Object.assign(Object.create(null) as Profile, {
+        [`self:${e.endpoint ?? e.name}`]: [e.durationMs, 1, e.durationMs, e.isError ? 1 : 0, e.category],
+      });
+    }
     return {
       traceId: e.traceId, spanId: e.spanId, service: e.service, environment: e.environment, version: e.version,
       endpoint: e.endpoint ?? e.name, startMs: e.startMs, durationMs: e.durationMs, isError: e.isError, profile,
