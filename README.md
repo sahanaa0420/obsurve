@@ -28,7 +28,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/incident.png" width="900" alt="An incident in the obsurve web UI: POST /checkout got slower in version 817, and the added time is split between a new Redis call and a query that now runs six times per request">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/incident-dark.png">
+    <img src="docs/images/incident.png" width="900" alt="An incident in the obsurve web UI: POST /checkout got slower in version 817, and the added time is split between a new Redis call and a query that now runs six times per request">
+  </picture>
 </p>
 
 ## What it does
