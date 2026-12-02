@@ -78,7 +78,7 @@ An open incident is checked once the bad version has stopped serving that endpoi
 
 ## Security
 
-- Set `OBSURVE_TOKEN` and every OTLP and API request must carry it: `Authorization: Bearer <token>`, or HTTP Basic with any user name and the token as the password (for the browser). The `loop` client reads `OBSURVE_TOKEN` as well.
+- Set `OBSURVE_TOKEN` and every request must carry it. OTLP accepts only `Authorization: Bearer <token>`; the UI and API accept Bearer or HTTP Basic (any user name, token as the password). The `loop` client reads `OBSURVE_TOKEN` as well.
 - `serve` binds to `127.0.0.1` by default. `--host 0.0.0.0` (or `OBSURVE_HOST`) exposes it; do that only with a token set.
 - The token and Basic credentials travel in the clear over HTTP. Put a TLS reverse proxy in front before exposing the server beyond localhost.
 - Span names, attributes and service names are treated as untrusted input. Webhooks to Slack-style URLs get a short text; any other webhook receives an incident summary and a link, never raw samples or span attributes (they can hold SQL and URLs).
@@ -132,7 +132,7 @@ loop firewall:policy list|add <file>
 OBSURVE_TOKEN=change-me docker compose up --build
 ```
 
-Ports 4318 and 8080, data in the `obsurve-data` volume. CI does not build the image, so the Dockerfile is unexercised there.
+Ports 4318 and 8080, data in the `obsurve-data` volume. CI builds the image on every push (`docker build .`, no registry push) but does not run it.
 
 ## Development
 

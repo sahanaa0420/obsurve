@@ -36,3 +36,10 @@ jobs:
 
       - name: Lint
         run: npm run lint --if-present
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build .

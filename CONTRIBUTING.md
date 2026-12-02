@@ -50,7 +50,6 @@ scripts/e2e.sh    # end-to-end run against real processes
 ## Testing
 
 - Write tests for new features
-- Maintain >70% coverage
 - Run `npm test` before committing
 
 ## Adding Features
