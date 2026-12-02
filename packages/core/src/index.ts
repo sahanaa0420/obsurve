@@ -7,6 +7,7 @@ export * from './otlp-receiver';
 export * from './db';
 export * from './otlp-proto';
 export * from './api';
+export * from './auth';
 export * from './policy';
 export * from './stats';
 export * from './random';

@@ -1,5 +1,6 @@
 import express, { NextFunction, Request, Response } from 'express';
-import { createHash, randomUUID, timingSafeEqual } from 'crypto';
+import { randomUUID } from 'crypto';
+import { safeEqual } from './auth';
 import { Storage } from './storage';
 import { Signal, AgentTrace, AgentSpan, SpanRow } from './types';
 import { cleanResource, entryEndpoint, isEntrySpan, resourceIdentity, spanCategory } from './span-meta';
@@ -149,11 +150,9 @@ export class OTLPReceiver {
 
     const token = options.token;
     if (token) {
-      const digest = (v: string) => createHash('sha256').update(v).digest();
-      const expected = digest(token);
       this.app.use('/v1', (req: Request, res: Response, next: NextFunction) => {
         const m = /^Bearer (.*)$/.exec(req.get('authorization') || '');
-        if (!m || !timingSafeEqual(digest(m[1]), expected)) return res.status(401).json({ error: 'Unauthorized' });
+        if (!m || !safeEqual(m[1], token)) return res.status(401).json({ error: 'Unauthorized' });
         next();
       });
     }

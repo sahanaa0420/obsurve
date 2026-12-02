@@ -1,33 +1,120 @@
 import express from 'express';
+import * as fs from 'fs';
+import * as path from 'path';
 import { Storage } from './storage';
 import { LoopDetector } from './loop-detector';
+import { authMiddleware } from './auth';
+import { loadComparison } from './compare';
+import { incidentSummary } from './incident';
+import { DeployCheckRow, DeployRow, IncidentSummary, Verdict } from './types';
+
+export interface StatusResponse {
+  services: Array<{
+    service: string; environment: string; requests24h: number; lastSeenMs: number;
+    latestDeploy: (DeployRow & { verdict: Verdict }) | null;
+  }>;
+  incidents: IncidentSummary[];
+}
+
+export function deployVerdict(checks: DeployCheckRow[]): Verdict {
+  if (checks.some((c) => c.status === 'regressed')) return 'regressed';
+  if (checks.some((c) => c.status === 'healthy') && !checks.some((c) => c.status === 'insufficient_data')) return 'healthy';
+  return 'watching';
+}
+
+const DAY = 24 * 3_600_000;
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 
 /**
- * Read-only JSON API used by the web UI. Traces are re-analysed on read with the same
- * LoopDetector that `loop agent:analyze` uses, so loops/wastedTokens always agree with the CLI.
+ * JSON API used by the web UI, optionally token-protected, plus the built UI when `webDir` has an index.html.
+ * Agent traces are re-analysed on read with the same LoopDetector that `loop agent:analyze` uses.
  */
-export function createApiApp(storage: Storage): express.Application {
+export function createApiApp(storage: Storage, opts: { token?: string; webDir?: string } = {}): express.Application {
   const app = express();
   const loopDetector = new LoopDetector();
+  const auth = authMiddleware(opts.token, true);
 
-  app.use((_req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    next();
-  });
+  app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'obsurve-api' }));
+  app.use('/api', auth);
 
-  const route = (path: string, fn: () => unknown) => {
-    app.get(path, (_req, res) => {
+  const deployWithChecks = (d: DeployRow) => {
+    const checks = storage.listDeployChecks(d.service, d.environment, d.version);
+    return { ...d, verdict: deployVerdict(checks), checks };
+  };
+
+  /** GET handler that maps thrown errors to a generic 500 (no stack traces); `fn` may send 4xx itself. */
+  const route = (p: string, fn: (req: express.Request, res: express.Response) => unknown) => {
+    app.get(p, (req, res) => {
       try {
-        res.json(fn());
+        const out = fn(req, res);
+        if (!res.headersSent) res.json(out);
       } catch (error) {
-        console.error(`API error on ${path}:`, error);
-        res.status(500).json({ error: `Failed to fetch ${path}` });
+        console.error(`API error on ${req.path}:`, error);
+        res.status(500).json({ error: `Failed to fetch ${req.path}` });
       }
     });
   };
+  const notFound = (res: express.Response, what: string) => { res.status(404).json({ error: `${what} not found` }); };
 
-  route('/api/health', () => ({ status: 'ok', service: 'obsurve-api' }));
-  route('/api/incidents', () => storage.listIncidents());
+  route('/api/status', (): StatusResponse => {
+    const now = Date.now();
+    const deploys = storage.listDeploys(); // newest first
+    const open = storage.listIncidents(100, { status: 'open' });
+    const ids = new Set(open.map((i) => i.id));
+    const recent = storage.listIncidents(10).filter((i) => !ids.has(i.id));
+    return {
+      services: storage.activeServices(now - DAY).map((s) => {
+        const d = deploys.find((x) => x.service === s.service && x.environment === s.environment);
+        return {
+          service: s.service, environment: s.environment, requests24h: s.requests, lastSeenMs: s.lastSeenMs,
+          latestDeploy: d ? { ...d, verdict: deployVerdict(storage.listDeployChecks(d.service, d.environment, d.version)) } : null,
+        };
+      }),
+      incidents: [...open, ...recent].map(incidentSummary),
+    };
+  });
+  route('/api/deploys', (req) => storage.listDeploys({ service: str(req.query.service) }).map(deployWithChecks));
+  route('/api/incidents', () => storage.listIncidents().map(incidentSummary));
+  route('/api/incidents/:id', (req, res) => storage.getIncident(req.params.id as string) ?? notFound(res, 'Incident'));
+
+  app.post('/api/incidents/:id/note', express.json({ limit: '16kb' }), (req, res) => {
+    try {
+      const incident = storage.getIncident(req.params.id as string);
+      if (!incident) return notFound(res, 'Incident');
+      const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      if (text.length < 1 || text.length > 2000) return void res.status(400).json({ error: 'Note text must be 1-2000 characters' });
+      const updated = { ...incident, notes: [...incident.notes, { atMs: Date.now(), text }] };
+      storage.saveIncident(updated);
+      res.json(updated);
+    } catch (error) {
+      console.error('API error on note:', error);
+      res.status(500).json({ error: 'Failed to save note' });
+    }
+  });
+
+  app.get('/api/compare', (req, res) => {
+    const q = req.query;
+    const service = str(q.service);
+    if (!service) return void res.status(400).json({ error: 'service is required' });
+    let sinceMs: number | undefined;
+    if (q.since !== undefined) {
+      sinceMs = typeof q.since === 'string' && /^\d+$/.test(q.since) ? Number(q.since) : NaN;
+      if (!Number.isSafeInteger(sinceMs)) return void res.status(400).json({ error: 'since must be a ms epoch number' });
+    }
+    try {
+      res.json(loadComparison(storage, {
+        service, environment: str(q.environment), endpoint: str(q.endpoint),
+        baseline: str(q.baseline), candidate: str(q.candidate), sinceMs,
+      }));
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Comparison failed' });
+    }
+  });
+
+  route('/api/traces/:traceId/spans', (req, res) => {
+    const spans = storage.getTraceSpans([req.params.traceId as string]);
+    return spans.length ? spans : notFound(res, 'Trace');
+  });
   route('/api/traces', () =>
     storage.listAgentTraces().map((trace) => {
       loopDetector.calculateMetrics(trace);
@@ -37,6 +124,20 @@ export function createApiApp(storage: Storage): express.Application {
   route('/api/policies', () => storage.listPolicies());
   route('/api/firewall/warnings', () => storage.getCardinalityWarnings());
   route('/api/firewall/metrics', () => storage.getMetricCardinality());
+
+  app.use('/api', (_req, res) => { res.status(404).json({ error: 'Not found' }); });
+
+  if (opts.webDir && fs.existsSync(path.join(opts.webDir, 'index.html'))) {
+    const index = path.resolve(opts.webDir, 'index.html');
+    app.use(express.static(opts.webDir));
+    app.use((req, res, next) => (req.method === 'GET' ? res.sendFile(index) : next()));
+  }
+
+  // Never leak stack traces (e.g. malformed JSON bodies).
+  app.use((err: { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+    res.status(status).json({ error: status === 500 ? 'Internal error' : 'Bad request' });
+  });
 
   return app;
 }
