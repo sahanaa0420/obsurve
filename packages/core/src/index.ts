@@ -13,3 +13,4 @@ export * from './random';
 export * from './detect';
 export * from './span-meta';
 export * from './profile';
+export * from './synthetic';

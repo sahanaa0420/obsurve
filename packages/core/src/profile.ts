@@ -1,4 +1,5 @@
-import { OpStatsTuple, Profile, SpanRow } from './types';
+import { OpStatsTuple, Profile, RequestRow, SpanRow } from './types';
+import type { Storage } from './storage';
 
 /** Attributes exactly root.endMs - root.startMs across the root and its descendants (children clipped to their parent's window). */
 export function criticalPath(root: SpanRow, childrenOf: Map<string, SpanRow[]>): Map<string, number> {
@@ -52,4 +53,23 @@ export function buildProfile(entry: SpanRow, traceSpans: SpanRow[]): Profile {
     t[3] += s.isError ? 1 : 0;
   }
   return Object.assign(Object.create(null) as Profile, Object.fromEntries(ops));
+}
+
+/** Profiles entry spans that ended before `nowMs - settleMs`. A failing entry is saved with an empty profile so it is never retried. */
+export function profileSettled(storage: Storage, nowMs: number, settleMs: number, limit = 5000): number {
+  const entries = storage.unprofiledEntries(nowMs - settleMs, limit);
+  if (!entries.length) return 0;
+  const byTrace = new Map<string, SpanRow[]>();
+  for (const s of storage.getTraceSpans([...new Set(entries.map((e) => e.traceId))]))
+    (byTrace.get(s.traceId) ?? byTrace.set(s.traceId, []).get(s.traceId)!).push(s);
+  const rows: RequestRow[] = entries.map((e) => {
+    let profile: Profile;
+    try { profile = buildProfile(e, byTrace.get(e.traceId) ?? [e]); } catch { profile = Object.create(null); }
+    return {
+      traceId: e.traceId, spanId: e.spanId, service: e.service, environment: e.environment, version: e.version,
+      endpoint: e.endpoint ?? e.name, startMs: e.startMs, durationMs: e.durationMs, isError: e.isError, profile,
+    };
+  });
+  storage.saveRequests(rows);
+  return rows.length;
 }
