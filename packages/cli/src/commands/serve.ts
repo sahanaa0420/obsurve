@@ -31,13 +31,13 @@ export async function serveCommand(options: ServeOptions = {}) {
   const apiPort = parsePort(options.apiPort ?? process.env.OBSURVE_API_PORT, 8080, 'API');
   const host = options.host ?? (process.env.OBSURVE_HOST || '127.0.0.1');
   const token = process.env.OBSURVE_TOKEN || undefined;
-  const intervalMs = Number(process.env.OBSURVE_WATCH_INTERVAL_MS) > 0 ? Number(process.env.OBSURVE_WATCH_INTERVAL_MS) : 30_000;
 
   console.log('Starting obsurve...\n');
 
   const storage = new Storage(options.db || undefined);
   const receiver = new OTLPReceiver(storage, otlpPort, { token, host });
-  const watcher = new Watcher(storage, watcherOptionsFromEnv());
+  const watcherOpts = watcherOptionsFromEnv();
+  const watcher = new Watcher(storage, watcherOpts);
   let apiServer: Server | undefined;
 
   let closing = false;
@@ -78,17 +78,17 @@ export async function serveCommand(options: ServeOptions = {}) {
     storage.close();
     process.exit(1);
   }
-  watcher.start(intervalMs);
+  watcher.start(watcherOpts.intervalMs ?? 30_000);
 
   const addr = apiServer.address();
   const boundApiPort = addr && typeof addr === 'object' ? addr.port : apiPort;
-  const shown = host === '0.0.0.0' || host === '::' ? 'localhost' : host;
+  const shown = host === '0.0.0.0' || host === '::' ? 'localhost' : host.includes(':') ? `[${host}]` : host;
   console.log(`OTLP endpoint: http://${shown}:${receiver.getPort()}`);
   console.log(`UI:            http://${shown}:${boundApiPort}\n`);
   console.log('Configure your app with:');
   console.log(`  OTEL_EXPORTER_OTLP_ENDPOINT=http://${shown}:${receiver.getPort()}`);
   console.log('  OTEL_RESOURCE_ATTRIBUTES=service.version=<your version>\n');
-  if (!token && host !== '127.0.0.1' && host !== 'localhost') {
+  if (!token && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
     console.warn(chalk.yellow(`Warning: listening on ${host} with no OBSURVE_TOKEN set; anyone who can reach this host can read and write telemetry. Set OBSURVE_TOKEN.`));
   }
   if (!existsSync(resolve(webDir, 'index.html'))) {

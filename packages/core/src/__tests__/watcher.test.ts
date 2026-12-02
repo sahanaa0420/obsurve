@@ -366,7 +366,7 @@ it('stop() waits for the running tick, and a concurrent tick() shares it instead
 });
 
 it('reads options from the environment, falling back on bad numbers', () => {
-  const defaults = { settleMs: 20_000, minRequests: 50, spanRetentionMs: 48 * HOUR, retentionMs: 14 * 24 * HOUR, pruneEveryMs: HOUR };
+  const defaults = { intervalMs: 30_000, settleMs: 20_000, minRequests: 50, spanRetentionMs: 48 * HOUR, retentionMs: 14 * 24 * HOUR, pruneEveryMs: HOUR };
   expect(watcherOptionsFromEnv({})).toEqual(defaults);
   expect(watcherOptionsFromEnv({
     OBSURVE_SETTLE_MS: '0', OBSURVE_MIN_REQUESTS: '30', OBSURVE_SPAN_RETENTION_HOURS: '1', OBSURVE_RETENTION_DAYS: '2',
@@ -377,10 +377,11 @@ it('reads options from the environment, falling back on bad numbers', () => {
   });
   for (const v of ['abc', '-5', 'Infinity', 'NaN', '', ' ']) {
     expect(watcherOptionsFromEnv({
-      OBSURVE_SETTLE_MS: v, OBSURVE_MIN_REQUESTS: v, OBSURVE_SPAN_RETENTION_HOURS: v, OBSURVE_RETENTION_DAYS: v,
+      OBSURVE_WATCH_INTERVAL_MS: v, OBSURVE_SETTLE_MS: v, OBSURVE_MIN_REQUESTS: v, OBSURVE_SPAN_RETENTION_HOURS: v, OBSURVE_RETENTION_DAYS: v,
       OBSURVE_WEBHOOK_URL: '', OBSURVE_PUBLIC_URL: '',
     })).toEqual(defaults);
   }
+  expect(watcherOptionsFromEnv({ OBSURVE_WATCH_INTERVAL_MS: '5000' }).intervalMs).toBe(5000);
   expect(watcherOptionsFromEnv({ OBSURVE_MIN_REQUESTS: '0' }).minRequests).toBe(50);
   // retention under 1 h of spans or 1 day of requests would delete data before detection can use it
   for (const v of ['0', '0.5']) {

@@ -7,7 +7,7 @@ import { buildIncident, verifyIncident } from './incident';
 import { notify } from './notify';
 
 export interface WatcherOptions {
-  settleMs: number; minRequests: number; spanRetentionMs: number; retentionMs: number; pruneEveryMs: number;
+  intervalMs?: number; settleMs: number; minRequests: number; spanRetentionMs: number; retentionMs: number; pruneEveryMs: number;
   webhookUrl?: string; publicUrl?: string; log?: (msg: string) => void;
 }
 
@@ -27,6 +27,7 @@ function num(v: string | undefined, fallback: number, min = 0): number {
 
 export function watcherOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): WatcherOptions {
   return {
+    intervalMs: num(env.OBSURVE_WATCH_INTERVAL_MS, 30_000, 1),
     settleMs: num(env.OBSURVE_SETTLE_MS, 20_000),
     minRequests: num(env.OBSURVE_MIN_REQUESTS, 50, 1),
     // floors: shorter retention deletes spans before they settle, or requests before a deploy's 24 h watch ends

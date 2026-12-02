@@ -1,3 +1,5 @@
+import { cleanText } from '@obsurve/core';
+
 export interface ClientOptions { server?: string; token?: string }
 
 let opts: ClientOptions = {};
@@ -5,6 +7,11 @@ let opts: ClientOptions = {};
 export const setClientOptions = (o: ClientOptions) => { opts = o; };
 
 const baseUrl = () => (opts.server ?? process.env.OBSURVE_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
+
+/** Printable form of the URL: no credentials, no control characters. */
+function displayUrl(u: string): string {
+  try { const x = new URL(u); x.username = ''; x.password = ''; return cleanText(x.href.replace(/\/$/, '')); } catch { return cleanText(u.replace(/\/\/[^/@]*@/, '//')); }
+}
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const url = baseUrl();
@@ -21,10 +28,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       signal: AbortSignal.timeout(30_000),
     });
   } catch {
-    throw new Error(`Cannot reach obsurve at ${url}. Is \`loop serve\` running? (set OBSURVE_URL or --server)`);
+    throw new Error(`Cannot reach obsurve at ${displayUrl(url)}. Is \`loop serve\` running? (set OBSURVE_URL or --server)`);
   }
   const data: any = await res.json().catch(() => undefined);
-  if (!res.ok) throw new Error(data?.error ?? `obsurve API returned HTTP ${res.status}`);
+  if (!res.ok) throw new Error(cleanText(data?.error) || `obsurve API returned HTTP ${res.status}`);
   return data as T;
 }
 

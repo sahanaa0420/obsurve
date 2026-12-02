@@ -1,4 +1,4 @@
-import { formatAnalysis, formatIncident, formatStatus, parseSince } from '../report';
+import { isIncidentId, cleanText, formatAnalysis, formatIncident, formatStatus, parseSince } from '../report';
 import { Analysis, Incident, OpStats, RegressionCheck } from '../types';
 
 const check: RegressionCheck = {
@@ -55,6 +55,11 @@ describe('report formatting', () => {
   it('formatStatus handles empty', () => {
     expect(formatStatus({ services: [], incidents: [] })).toContain('No services');
   });
+  it('isIncidentId only matches minted ids', () => {
+    expect(isIncidentId('INC-0001')).toBe(true);
+    for (const x of ['inc-billing', 'INC-gateway', 'inc-12', 'INC-']) expect(isIncidentId(x)).toBe(false);
+  });
+  it('cleanText strips control characters', () => expect(cleanText('a\u001b[31mb\n')).toBe('a[31mb'));
   it('parseSince', () => {
     const NOW = 1_800_000_000_000;
     expect(parseSince('2h', NOW)).toBe(NOW - 7_200_000);
