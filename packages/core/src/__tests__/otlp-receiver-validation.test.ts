@@ -13,7 +13,13 @@ describe('OTLPReceiver request validation', () => {
     base = `http://127.0.0.1:${receiver.getPort()}`;
   });
 
+  let warn: jest.SpyInstance;
+  beforeEach(() => {
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
   afterEach(async () => {
+    warn.mockRestore();
     await receiver.stop();
     tmp.cleanup();
   });
@@ -64,6 +70,7 @@ describe('OTLPReceiver request validation', () => {
     const res = await post(path, new Uint8Array([0xff, 0xff, 0xff, 0x01, 0x02]), 'application/x-protobuf');
     expect(res.status).toBe(400);
     expect(((await res.json()) as any).error).toMatch(/decode/i);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Rejected invalid protobuf'));
   });
 
   it('reports health', async () => {

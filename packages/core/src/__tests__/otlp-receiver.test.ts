@@ -52,15 +52,15 @@ describe('OTLPReceiver', () => {
 
       // Not a GenAI trace: no agent trace, but the span is stored as a signal with parsed attributes
       expect(storage.getAgentTrace('trace123')).toBeNull();
-      const signals = storage.getSignals('trace', 10);
-      expect(signals).toHaveLength(1);
-      expect(signals[0].data).toMatchObject({
+      const spans = storage.getTraceSpans(['trace123']);
+      expect(spans).toHaveLength(1);
+      expect(spans[0]).toMatchObject({
         traceId: 'trace123',
         spanId: 'span123',
         name: 'test-span',
+        service: 'test-service',
         durationMs: 1000,
         attributes: { 'test.attr': 'value' },
-        resource: { 'service.name': 'test-service' },
       });
     });
 
@@ -103,6 +103,111 @@ describe('OTLPReceiver', () => {
       expect(trace).toBeDefined();
       expect(trace?.model).toBe('gpt-4');
       expect(trace?.metrics.totalTokens).toBe(150);
+    });
+  });
+
+  describe('Span ingestion', () => {
+    const kv = (key: string, v: string) => ({ key, value: { stringValue: v } });
+    const res = (service: string, version?: string) => ({
+      attributes: [kv('service.name', service), kv('deployment.environment.name', 'prod'), kv('host.name', 'h1'),
+        ...(version ? [kv('service.version', version)] : [])],
+    });
+    const nanos = (ms: number) => String(ms * 1e6);
+    const T = 1_700_000_000_000;
+    const traceBody = (version?: string): OTLPTrace => ({
+      resourceSpans: [{
+        resource: res('checkout', version),
+        scopeSpans: [{ spans: [
+          { traceId: 't1', spanId: 'root', parentSpanId: '', name: 'POST', kind: 2,
+            startTimeUnixNano: nanos(T), endTimeUnixNano: nanos(T + 100),
+            attributes: [kv('http.route', '/checkout'), kv('http.request.method', 'POST')] },
+          { traceId: 't1', spanId: 'c1', parentSpanId: 'root', name: 'GET', kind: 3,
+            startTimeUnixNano: nanos(T + 10), endTimeUnixNano: nanos(T + 50),
+            attributes: [kv('db.system.name', 'redis')] },
+        ] }],
+      }],
+    });
+
+    it('stores spans with identity, entry flag, endpoint and category', async () => {
+      await receiver.ingestTraces(traceBody('817'));
+      const spans = storage.getTraceSpans(['t1']);
+      const root = spans.find((s) => s.spanId === 'root')!;
+      const child = spans.find((s) => s.spanId === 'c1')!;
+      expect(root).toMatchObject({ isEntry: true, endpoint: 'POST /checkout', version: '817', environment: 'prod', service: 'checkout' });
+      expect(child).toMatchObject({ isEntry: false, category: 'redis', version: '817', environment: 'prod' });
+      expect(child.endpoint).toBeUndefined();
+    });
+
+    it('records a deploy with cleaned resource', async () => {
+      await receiver.ingestTraces(traceBody('817'));
+      const d = storage.getDeploy('checkout', 'prod', '817')!;
+      expect(d.firstSeenMs).toBe(T);
+      expect(d.resource).not.toHaveProperty('host.name');
+      expect(d.resource).toMatchObject({ 'service.name': 'checkout' });
+    });
+
+    it('unversioned services record no deploy (Review Focus 3)', async () => {
+      await receiver.ingestTraces(traceBody());
+      expect(storage.getTraceSpans(['t1']).every((s) => s.version === 'unversioned')).toBe(true);
+      expect(storage.listDeploys()).toEqual([]);
+    });
+
+    it('aggregates feature flag evaluations', async () => {
+      const ev = { name: 'feature_flag.evaluation', attributes: [kv('feature_flag.key', 'experimental_cache'), kv('feature_flag.result.variant', 'on')] };
+      const span = (id: string) => ({ traceId: 't2', spanId: id, name: 'x', kind: 1, startTimeUnixNano: nanos(T), endTimeUnixNano: nanos(T + 1), events: [ev] });
+      await receiver.ingestTraces({ resourceSpans: [{ resource: res('checkout', '1'), scopeSpans: [{ spans: [span('a'), span('b')] }] }] });
+      expect(storage.flagVariants('checkout', 'prod', '1')).toEqual({ experimental_cache: { on: 2 } });
+    });
+
+    it('skips malformed spans without failing the export and survives __proto__ keys', async () => {
+      const body: any = traceBody('1');
+      body.resourceSpans[0].scopeSpans[0].spans.push(
+        { name: 'no ids', startTimeUnixNano: '1', endTimeUnixNano: '2' },
+        { traceId: 't1', spanId: 'p', name: 'evil', kind: 1, startTimeUnixNano: nanos(T), endTimeUnixNano: nanos(T + 1),
+          attributes: [{ key: '__proto__', value: { kvlistValue: { values: [{ key: 'polluted', value: { boolValue: true } }] } } }] },
+      );
+      await receiver.ingestTraces(body);
+      expect(storage.getTraceSpans(['t1'])).toHaveLength(3);
+      expect(({} as any).polluted).toBeUndefined();
+    });
+
+    it('uses now for start and end when start is missing', async () => {
+      const before = Date.now();
+      await receiver.ingestTraces({ resourceSpans: [{ scopeSpans: [{ spans: [
+        { traceId: 't3', spanId: 's', name: 'n', startTimeUnixNano: '', endTimeUnixNano: '' } as any,
+      ] }] }] });
+      const s = storage.getTraceSpans(['t3'])[0];
+      expect(s.startMs).toBeGreaterThanOrEqual(before);
+      expect(s.endMs).toBe(s.startMs);
+    });
+
+    describe('over HTTP', () => {
+      const post = (base: string, body: unknown, headers: Record<string, string> = {}) =>
+        fetch(`${base}/v1/traces`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+      it('requires the bearer token when configured', async () => {
+        const secured = new OTLPReceiver(storage, 0, { quiet: true, token: 's3cret' });
+        await secured.start();
+        const base = `http://127.0.0.1:${secured.getPort()}`;
+        try {
+          expect((await post(base, traceBody('1'))).status).toBe(401);
+          expect(await (await post(base, traceBody('1'), { Authorization: 'Bearer wrong' })).json()).toEqual({ error: 'Unauthorized' });
+          expect((await post(base, traceBody('1'), { Authorization: 'Bearer s3cret' })).status).toBe(200);
+          expect((await fetch(`${base}/health`)).status).toBe(200);
+        } finally {
+          await secured.stop();
+        }
+      });
+
+      it('POST /v1/traces stores the same rows as ingestTraces', async () => {
+        await receiver.start();
+        const base = `http://127.0.0.1:${receiver.getPort()}`;
+        expect((await post(base, traceBody('1'))).status).toBe(200);
+        const viaHttp = storage.getTraceSpans(['t1']);
+        await receiver.ingestTraces(traceBody('1'));
+        expect(storage.getTraceSpans(['t1'])).toEqual(viaHttp);
+        expect(viaHttp).toHaveLength(2);
+      });
     });
   });
 
@@ -299,9 +404,8 @@ describe('OTLPReceiver', () => {
 
       await (receiver as any).processTraces(otlpTrace);
       
-      const signals = storage.getSignals('trace', 10);
-      expect(signals.length).toBeGreaterThan(0);
-      expect(signals[0].type).toBe('trace');
+      expect(storage.getTraceSpans(['trace-persist'])).toHaveLength(1);
+      expect(storage.getSignals('trace', 10)).toHaveLength(0);
     });
     
     it('should persist metric signals to database', async () => {
@@ -402,6 +506,7 @@ describe('OTLPReceiver', () => {
 
       await (receiver as any).processTraces(otlpTrace);
       
+      expect(storage.getTraceSpans(['trace-multi'])).toHaveLength(3);
       const trace = storage.getAgentTrace('trace-multi');
       expect(trace).toBeDefined();
       expect(trace?.spans.length).toBe(3); // All spans including children

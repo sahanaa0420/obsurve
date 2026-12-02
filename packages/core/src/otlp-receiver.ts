@@ -1,7 +1,8 @@
 import express, { NextFunction, Request, Response } from 'express';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { Storage } from './storage';
-import { Signal, AgentTrace, AgentSpan } from './types';
+import { Signal, AgentTrace, AgentSpan, SpanRow } from './types';
+import { cleanResource, entryEndpoint, isEntrySpan, resourceIdentity, spanCategory } from './span-meta';
 import { CardinalityFirewall } from './firewall';
 import { LoopDetector } from './loop-detector';
 import { decodeOtlpProtobuf, OtlpSignal } from './otlp-proto';
@@ -94,6 +95,10 @@ export interface OTLPLog {
 export interface OTLPReceiverOptions {
   /** Suppress the startup banner (used by tests). */
   quiet?: boolean;
+  /** When set, /v1/* requires `Authorization: Bearer <token>`. */
+  token?: string;
+  /** Interface to bind (default 127.0.0.1). */
+  host?: string;
 }
 
 const METRIC_KINDS = ['gauge', 'sum', 'histogram', 'exponentialHistogram', 'summary'] as const;
@@ -117,7 +122,7 @@ function anyValueToJs(v: OTLPAnyValue | undefined): unknown {
   if (v.doubleValue !== undefined) return toNumber(v.doubleValue);
   if (v.arrayValue) return (v.arrayValue.values || []).map(anyValueToJs);
   if (v.kvlistValue) {
-    const obj: Record<string, unknown> = {};
+    const obj: Record<string, unknown> = Object.create(null);
     for (const kv of v.kvlistValue.values || []) obj[kv.key] = anyValueToJs(kv.value);
     return obj;
   }
@@ -130,6 +135,7 @@ export class OTLPReceiver {
   private storage: Storage;
   private port: number;
   private quiet: boolean;
+  private host: string;
   private server?: import('http').Server;
   private firewall = new CardinalityFirewall();
   private loopDetector = new LoopDetector();
@@ -138,7 +144,19 @@ export class OTLPReceiver {
     this.storage = storage;
     this.port = port;
     this.quiet = !!options.quiet;
+    this.host = options.host ?? '127.0.0.1';
     this.app = express();
+
+    const token = options.token;
+    if (token) {
+      const digest = (v: string) => createHash('sha256').update(v).digest();
+      const expected = digest(token);
+      this.app.use('/v1', (req: Request, res: Response, next: NextFunction) => {
+        const m = /^Bearer (.*)$/.exec(req.get('authorization') || '');
+        if (!m || !timingSafeEqual(digest(m[1]), expected)) return res.status(401).json({ error: 'Unauthorized' });
+        next();
+      });
+    }
 
     // body-parser transparently inflates Content-Encoding: gzip/deflate/br-less bodies for both parsers
     this.app.use(express.raw({ type: ['application/x-protobuf', 'application/protobuf'], limit: '50mb' }));
@@ -210,48 +228,86 @@ export class OTLPReceiver {
     }
   }
 
+  /** Public entry point shared with `POST /v1/traces`. */
+  async ingestTraces(body: OTLPTrace): Promise<void> {
+    await this.processTraces(body);
+  }
+
   private async processTraces(otlpTrace: OTLPTrace) {
     const byTrace = new Map<string, Array<{ span: any; resourceAttrs: Record<string, any> }>>();
+    const rows: SpanRow[] = [];
+    // (service, environment, version) -> earliest span start + resource
+    const seen = new Map<string, { service: string; environment: string; version: string; resource: Record<string, unknown>; seenMs: number }>();
+    // service \0 environment \0 version \0 key \0 variant -> count
+    const flags = new Map<string, { service: string; environment: string; version: string; key: string; variant: string; count: number }>();
+    const now = Date.now();
 
     for (const resourceSpan of otlpTrace.resourceSpans || []) {
       const resourceAttrs = this.parseAttributes(resourceSpan.resource?.attributes);
+      const id = resourceIdentity(resourceAttrs);
       for (const scopeSpan of resourceSpan.scopeSpans || []) {
         for (const span of scopeSpan.spans || []) {
+          if (!span || typeof span.traceId !== 'string' || !span.traceId || typeof span.spanId !== 'string' || !span.spanId) continue;
           if (!byTrace.has(span.traceId)) byTrace.set(span.traceId, []);
           byTrace.get(span.traceId)!.push({ span, resourceAttrs });
+
+          const start = nanosToMillis(span.startTimeUnixNano);
+          const end = nanosToMillis(span.endTimeUnixNano);
+          const startMs = start ?? now;
+          const endMs = start === undefined ? now : (end ?? start);
+          const kind = Number(span.kind) || 0;
+          const parentSpanId = span.parentSpanId || undefined;
+          const attrs = this.parseAttributes(span.attributes);
+          const name = String(span.name ?? '');
+          const entry = isEntrySpan(parentSpanId, kind);
+          const events = (Array.isArray(span.events) ? span.events : []).map((e: any) => ({
+            name: String(e?.name ?? ''),
+            timestamp: nanosToMillis(e?.timeUnixNano),
+            attributes: this.parseAttributes(e?.attributes),
+          }));
+          rows.push({
+            traceId: span.traceId, spanId: span.spanId, parentSpanId,
+            service: id.service, version: id.version, environment: id.environment,
+            name, kind, startMs, endMs, durationMs: Math.max(0, endMs - startMs),
+            isError: span.status?.code === 2, isEntry: entry,
+            endpoint: entry ? entryEndpoint(name, attrs) : undefined,
+            category: spanCategory(attrs, kind),
+            attributes: attrs, events,
+          });
+
+          const idKey = `${id.service}\0${id.environment}\0${id.version}`;
+          const prev = seen.get(idKey);
+          if (!prev) seen.set(idKey, { ...id, resource: cleanResource(resourceAttrs), seenMs: startMs });
+          else if (startMs < prev.seenMs) prev.seenMs = startMs;
+
+          for (const ev of events) {
+            if (ev.name !== 'feature_flag.evaluation' && ev.name !== 'feature_flag') continue;
+            const a = ev.attributes;
+            const key = a['feature_flag.key'];
+            if (key === undefined) continue;
+            const variant = a['feature_flag.result.variant'] ?? a['feature_flag.variant'] ?? String(a['feature_flag.result.value']);
+            const fk = `${idKey}\0${String(key)}\0${String(variant)}`;
+            const f = flags.get(fk);
+            if (f) f.count++;
+            else flags.set(fk, { ...id, key: String(key), variant: String(variant), count: 1 });
+          }
         }
       }
     }
 
-    for (const [traceId, spans] of byTrace.entries()) {
-      for (const { span, resourceAttrs } of spans) {
-        const signal: Signal = {
-          id: `signal-${span.spanId}`,
-          timestamp: nanosToMillis(span.startTimeUnixNano) ?? Date.now(),
-          type: 'trace',
-          source: 'otlp',
-          data: {
-            traceId: span.traceId,
-            spanId: span.spanId,
-            parentSpanId: span.parentSpanId,
-            name: span.name,
-            kind: span.kind,
-            durationMs: this.durationMs(span),
-            status: span.status,
-            events: (span.events || []).map((e: any) => ({
-              name: e.name,
-              timestamp: nanosToMillis(e.timeUnixNano),
-              attributes: this.parseAttributes(e.attributes),
-            })),
-            attributes: this.parseAttributes(span.attributes),
-            resource: resourceAttrs,
-          },
-        };
-        this.storage.saveSignal(signal);
+    this.storage.transaction(() => {
+      this.storage.insertSpans(rows);
+      this.storage.recordSeen([...seen.values()]);
+      this.storage.addFlagEvaluations([...flags.values()]);
+      for (const [traceId, spans] of byTrace.entries()) {
+        try {
+          this.updateAgentTrace(traceId, spans);
+        } catch (error) {
+          // one malformed agent trace must not roll back the whole export
+          console.warn(`Skipping agent trace ${traceId}: ${(error as Error).message}`);
+        }
       }
-
-      this.updateAgentTrace(traceId, spans);
-    }
+    });
   }
 
   /**
@@ -449,7 +505,7 @@ export class OTLPReceiver {
   }
 
   private parseAttributes(attributes: OTLPKeyValue[] | undefined): Record<string, any> {
-    const result: Record<string, any> = {};
+    const result: Record<string, any> = Object.create(null);
     for (const attr of attributes || []) {
       result[attr.key] = anyValueToJs(attr.value);
     }
@@ -458,7 +514,7 @@ export class OTLPReceiver {
 
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const server = this.app.listen(this.port);
+      const server = this.app.listen(this.port, this.host);
       server.once('error', reject);
       server.once('listening', () => {
         server.off('error', reject);

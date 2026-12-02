@@ -70,13 +70,14 @@ describe('OTLP protobuf ingestion (official encoder)', () => {
       expect(children.filter((c) => c.type === 'retrieval')).toHaveLength(3);
       expect(children.filter((c) => c.type === 'execute_tool')).toHaveLength(1);
 
-      // raw trace signal keeps trace id (hex), events and error status
-      const signals = tmp.storage.getSignals('trace', 100);
-      expect(signals).toHaveLength(fx.spanCount);
-      expect(signals.every((s) => s.data.traceId === fx.traceId)).toBe(true);
-      const errored = signals.find((s) => s.data.status?.code === 2)!;
-      expect(errored.data.status.message).toBe('boom');
-      expect(errored.data.events[0]).toMatchObject({ name: 'cache.miss', attributes: { 'event.attr': 'x' } });
+      // stored spans keep trace id (hex), events and error status
+      const spans = tmp.storage.getTraceSpans([fx.traceId]);
+      expect(spans).toHaveLength(fx.spanCount);
+      expect(spans.every((s) => s.traceId === fx.traceId)).toBe(true);
+      expect(spans.find((s) => s.spanId === fx.rootSpanId)).toMatchObject({ isEntry: true, startMs: 1700000000000, endMs: 1700000001000 });
+      expect(spans.filter((s) => s.parentSpanId === fx.rootSpanId)).toHaveLength(4);
+      const errored = spans.find((s) => s.isError)!;
+      expect(errored.events[0]).toMatchObject({ name: 'cache.miss', attributes: { 'event.attr': 'x' } });
     });
 
     it('runs loop analysis on ingest: one retrieval loop, wasted tokens, no false retry loop', async () => {
