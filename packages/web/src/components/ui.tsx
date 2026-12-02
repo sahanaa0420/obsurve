@@ -1,0 +1,47 @@
+import { useId, type ReactNode } from 'react';
+import type { CheckStatus, IncidentStatus, Incident, Verdict } from '@obsurve/core';
+
+type Tone = 'bad' | 'bad-solid' | 'good' | 'info' | 'muted';
+
+export const Badge = ({ tone, dot, children }: { tone: Tone; dot?: boolean; children: ReactNode }) =>
+  <span className={`badge tone-${tone}${dot ? ' dot' : ''}`}>{children}</span>;
+
+// Maps, not object literals: these are indexed by values that arrive over the API.
+const VERDICT = new Map<Verdict, Tone>([['regressed', 'bad'], ['healthy', 'good'], ['watching', 'muted']]);
+export const VerdictBadge = ({ verdict }: { verdict: Verdict }) =>
+  <span className={verdict === 'watching' ? 'watching' : undefined}><Badge tone={VERDICT.get(verdict) ?? 'muted'} dot>{verdict}</Badge></span>;
+
+/** A version with no baseline is never compared, so it gets no verdict rather than an endless "watching". */
+export const DeployVerdict = ({ deploy }: { deploy: { verdict: Verdict; baselineVersion: string | null } }) =>
+  deploy.baselineVersion ? <VerdictBadge verdict={deploy.verdict} /> : <Badge tone="muted">first version</Badge>;
+
+const STATUS = new Map<IncidentStatus, [Tone, string]>([['open', ['bad', 'Open']], ['fixed', ['good', 'Fixed']], ['rolled_back', ['info', 'Rolled back']]]);
+export const StatusBadge = ({ status }: { status: IncidentStatus }) => {
+  const [tone, text] = STATUS.get(status) ?? ['muted', String(status)];
+  return <Badge tone={tone} dot>{text}</Badge>;
+};
+
+const SEVERITY = new Map<Incident['severity'], Tone>([['critical', 'bad-solid'], ['high', 'bad'], ['medium', 'muted']]);
+export const SeverityBadge = ({ severity }: { severity: Incident['severity'] }) =>
+  <Badge tone={SEVERITY.get(severity) ?? 'muted'}>{severity}</Badge>;
+
+const CHECK = new Map<CheckStatus, [Tone, string]>([['regressed', ['bad', 'regressed']], ['healthy', ['good', 'healthy']], ['insufficient_data', ['muted', 'collecting']]]);
+export const checkTone = (s: CheckStatus): [Tone, string] => CHECK.get(s) ?? ['muted', String(s)];
+
+/** A titled card that screen readers list as a landmark region. */
+export function Panel({ title, sub, children, className = '' }: { title: string; sub?: ReactNode; children: ReactNode; className?: string }) {
+  const id = useId();
+  return (
+    <section className={`panel ${className}`} aria-labelledby={id}>
+      <h2 id={id}>{title}</h2>
+      {sub && <p className="sub">{sub}</p>}
+      {children}
+    </section>
+  );
+}
+
+/** Loading / error placeholder for a page whose data hasn't arrived. */
+export const PageState = ({ error, what }: { error?: string; what: string }) =>
+  error
+    ? <div className="state state-error" role="alert"><b>Couldn't load {what}.</b> <span>{error}</span></div>
+    : <div className="state" role="status"><span className="spinner" aria-hidden="true" />Loading {what}…</div>;
