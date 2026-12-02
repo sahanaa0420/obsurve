@@ -63,7 +63,7 @@ export default function Overview() {
           <IncidentList list={closed} />
         </Panel>
       )}
-      {data.services.length > 0 && !data.incidents.length && <p className="quiet-note">No incidents. Every deploy so far matches its baseline.</p>}
+      {data.services.length > 0 && !data.incidents.length && <p className="quiet-note">No regressions detected in recent deploys.</p>}
     </div>
   );
 }

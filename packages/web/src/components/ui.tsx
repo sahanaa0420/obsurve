@@ -11,9 +11,15 @@ const VERDICT = new Map<Verdict, Tone>([['regressed', 'bad'], ['healthy', 'good'
 export const VerdictBadge = ({ verdict }: { verdict: Verdict }) =>
   <span className={verdict === 'watching' ? 'watching' : undefined}><Badge tone={VERDICT.get(verdict) ?? 'muted'} dot>{verdict}</Badge></span>;
 
-/** A version with no baseline is never compared, so it gets no verdict rather than an endless "watching". */
-export const DeployVerdict = ({ deploy }: { deploy: { verdict: Verdict; baselineVersion: string | null } }) =>
-  deploy.baselineVersion ? <VerdictBadge verdict={deploy.verdict} /> : <Badge tone="muted">first version</Badge>;
+/**
+ * A version with no baseline is never compared, so it gets no verdict rather than an endless "watching"; nor does one
+ * whose 24 h watch ended before any endpoint had enough traffic to judge (only a live watch pulses).
+ */
+export const DeployVerdict = ({ deploy }: { deploy: { verdict: Verdict; baselineVersion: string | null; firstSeenMs: number } }) =>
+  !deploy.baselineVersion ? <Badge tone="muted">first version</Badge>
+    : deploy.verdict === 'watching' && Date.now() - deploy.firstSeenMs >= 86_400_000
+      ? <span title="Watched for 24 hours without enough traffic on any endpoint to judge"><Badge tone="muted">not judged</Badge></span>
+      : <VerdictBadge verdict={deploy.verdict} />;
 
 const STATUS = new Map<IncidentStatus, [Tone, string]>([['open', ['bad', 'Open']], ['fixed', ['good', 'Fixed']], ['rolled_back', ['info', 'Rolled back']]]);
 export const StatusBadge = ({ status }: { status: IncidentStatus }) => {

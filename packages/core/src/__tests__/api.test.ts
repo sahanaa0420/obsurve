@@ -217,6 +217,9 @@ it('deployVerdict', () => {
   const c = (status: DeployCheckRow['status']) => ({ status } as DeployCheckRow);
   expect(deployVerdict([])).toBe('watching');
   expect(deployVerdict([c('healthy')])).toBe('healthy');
-  expect(deployVerdict([c('healthy'), c('insufficient_data')])).toBe('watching');
+  // R16: low-traffic endpoints never hold back a verdict for the endpoints that could be judged
+  expect(deployVerdict([c('healthy'), c('insufficient_data')])).toBe('healthy');
+  expect(deployVerdict([c('insufficient_data'), c('insufficient_data')])).toBe('watching');
+  expect(deployVerdict([c('insufficient_data'), c('regressed')])).toBe('regressed');
   expect(deployVerdict([c('healthy'), c('regressed')])).toBe('regressed');
 });

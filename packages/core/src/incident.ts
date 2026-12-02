@@ -83,7 +83,10 @@ export function buildIncident(args: {
     baselineSample: toSample(args.baseline, SAMPLE_CAP), candidateSample: toSample(args.candidate, SAMPLE_CAP),
     exampleSpans: args.exampleSpans, similar: [], notes: [],
   };
-  incident.similar = genome.findSimilarIncidents(incident, args.past.filter((p) => p.id !== id)).slice(0, 3)
+  // R15: other endpoints of the same deploy are siblings, not history; they would crowd out the incident that teaches something
+  const past = args.past.filter((p) => p.id !== id
+    && !(p.service === a.service && p.environment === a.environment && p.candidateVersion === a.candidate.version));
+  incident.similar = genome.findSimilarIncidents(incident, past).slice(0, 3)
     .map((s) => ({ id: s.incident.id, similarity: Math.round(s.similarity * 100) / 100 }));
   return incident;
 }
@@ -114,11 +117,13 @@ export function verifyIncident(incident: Incident, current: RequestRow[], atMs: 
 
   const s = toSample(current, SAMPLE_CAP);
   if (!isRecovered(incident.baselineSample, s, minRequests)) return { status: 'open', stillRegressedIn: version };
-  const status = current.every((r) => r.version === incident.baselineVersion) ? 'rolled_back' : 'fixed';
+  // R17: the version serving most of the current requests decides (a few stragglers of another version don't)
+  const status = version === incident.baselineVersion ? 'rolled_back' : 'fixed';
   return {
     status,
     verification: {
       atMs, version, status, p95: quantile([...s.durations].sort((a, b) => a - b), 0.95),
+      errorRate: s.durations.length ? s.errors / s.durations.length : 0,
       confirmed: confirmedCauses(incident.analysis.findings, opStats(current)),
     },
   };

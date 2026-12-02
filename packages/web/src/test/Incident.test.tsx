@@ -77,6 +77,21 @@ describe('Incident page', () => {
     expect(after('p50 latency')).not.toHaveClass('bad'); // 56ms → 60ms is under the 20% / 5 ms bar
   });
 
+  it('describes an errors-only fix and a still-failing successor in error terms, not latency (M6)', async () => {
+    const errors = { ...incident, kind: 'errors' as const, verification: { ...incident.verification!, errorRate: 0.012 } };
+    global.fetch = vi.fn(() => ok(errors)) as unknown as typeof fetch;
+    const { unmount } = renderIncident();
+    const v = await screen.findByRole('region', { name: 'Verification' });
+    expect(v).toHaveTextContent('error rate now 1.2% (was 0.20% on 817, 0.00% on 816)');
+    expect(v).not.toHaveTextContent('p95 now');
+    unmount();
+
+    const still = { ...errors, status: 'open' as const, verification: undefined, stillRegressedIn: '819' };
+    global.fetch = vi.fn(() => ok(still)) as unknown as typeof fetch;
+    renderIncident();
+    expect(await screen.findByText(/819 is still failing more often than 816/)).toBeInTheDocument();
+  });
+
   it('does not carry a note draft over to another incident', async () => {
     global.fetch = vi.fn((url: string) => ok({ ...incident, id: url.split('/').pop(), title: `title of ${url.split('/').pop()}` })) as unknown as typeof fetch;
     renderIncident();

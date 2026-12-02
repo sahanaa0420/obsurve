@@ -53,7 +53,9 @@ export function checkRegression(baseline: Sample, candidate: Sample, minRequests
   return out;
 }
 
+/** Healthy vs the frozen baseline, p95 within +10% of it, and the error rate within 1 point of it. */
 export function isRecovered(baseline: Sample, current: Sample, minRequests = DETECTION.minRequests): boolean {
   const c = checkRegression(baseline, current, minRequests);
-  return c.status === 'healthy' && c.candidateP95 <= c.baselineP95 * (1 + DETECTION.recoveredP95Slack);
+  return c.status === 'healthy' && c.candidateP95 <= c.baselineP95 * (1 + DETECTION.recoveredP95Slack)
+    && c.candidateErrorRate <= c.baselineErrorRate + DETECTION.errorRise;
 }

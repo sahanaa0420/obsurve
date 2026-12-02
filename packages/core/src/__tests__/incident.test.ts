@@ -85,9 +85,26 @@ it('verifies fix, rollback and still-regressed', async () => {
   expect(fx.status).toBe('fixed');
   expect(fx.verification).toMatchObject({ atMs: 123, version: '818', status: 'fixed' });
   expect(fx.verification!.confirmed).toEqual(expect.arrayContaining(['redis GET cart', 'SELECT carts']));
+  expect(fx.verification!.errorRate).toBe(f.filter((r) => r.isError).length / f.length);
   expect(verifyIncident(incident, b, 1).status).toBe('rolled_back');
   const slow818 = c.map((r) => ({ ...r, version: '818' }));
   expect(verifyIncident(incident, slow818, 1)).toEqual({ status: 'open', stillRegressedIn: '818' });
+});
+
+it('calls it a rollback when the baseline version serves most current requests, not only when it serves all (R17)', async () => {
+  const { incident, b, f } = await setup('checkout');
+  expect(verifyIncident(incident, [...b.slice(0, 285), ...f.slice(0, 15)], 1)) // 95% 816, 5% 818
+    .toMatchObject({ status: 'rolled_back', verification: { version: '816', status: 'rolled_back' } });
+  expect(verifyIncident(incident, [...b.slice(0, 15), ...f.slice(0, 285)], 1))
+    .toMatchObject({ status: 'fixed', verification: { version: '818', status: 'fixed' } });
+});
+
+it('never counts incidents from the same deploy as similar (R15)', async () => {
+  const { analysis, b, c, incident } = await setup('checkout');
+  const sibling = { ...incident, id: 'sibling', endpoint: 'GET /cart' }; // same service, environment and 817
+  const older = { ...incident, id: 'older', candidateVersion: '700' };
+  const inc = buildIncident({ id: 'new', analysis, baseline: b, candidate: c, exampleSpans: { baseline: [], candidate: [] }, past: [sibling, older] });
+  expect(inc.similar.map((s) => s.id)).toEqual(['older']);
 });
 
 it('treats a missing op as zero', () => {

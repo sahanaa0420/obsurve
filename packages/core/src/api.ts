@@ -20,9 +20,10 @@ export interface StatusResponse {
   incidents: IncidentSummary[];
 }
 
+/** Any endpoint regressed → regressed; else any healthy → healthy (low-traffic endpoints don't hold it back); else watching. */
 export function deployVerdict(checks: DeployCheckRow[]): Verdict {
   if (checks.some((c) => c.status === 'regressed')) return 'regressed';
-  if (checks.some((c) => c.status === 'healthy') && !checks.some((c) => c.status === 'insufficient_data')) return 'healthy';
+  if (checks.some((c) => c.status === 'healthy')) return 'healthy';
   return 'watching';
 }
 

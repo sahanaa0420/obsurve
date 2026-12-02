@@ -213,6 +213,36 @@ it('links a similar incident in another service', async () => {
   expect(inc.similar[0].id).toBe('INC-0001');
 });
 
+it('matches every endpoint of one bad deploy to the older fixed incident, not to each other (R15)', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response('ok'));
+  try {
+    const w = new Watcher(t.storage, { ...opts, webhookUrl: HOOK });
+    await regress();
+    await w.tick(NOW);
+    await ingest(good('818'), 1, 0);
+    expect((await w.tick(NOW)).resolved).toEqual(['INC-0001']);
+    t.storage.saveIncident({ ...t.storage.getIncident('INC-0001')!, notes: [{ atMs: NOW, text: 'dropped the cache call' }] });
+
+    const shop = (version: string, route: string, slow: boolean): SyntheticVersion => ({
+      service: 'shop', version, endpoint: { method: 'GET', route }, selfMs: 10,
+      calls: slow ? [{ name: 'redis GET item', category: 'redis', medianMs: 400 }, { name: 'SELECT items', category: 'postgresql', medianMs: 20, calls: 6 }]
+        : [{ name: 'SELECT items', category: 'postgresql', medianMs: 20 }],
+    });
+    const routes = ['/a', '/b', '/c', '/d'];
+    for (const r of routes) await ingest(shop('s1', r, false), 3, 2);
+    for (const r of routes) await ingest(shop('s2', r, true), 2, 1);
+    fetchMock.mockClear();
+    const opened = (await w.tick(NOW)).opened;
+    expect(opened).toHaveLength(4);
+    for (const id of opened) expect(t.storage.getIncident(id)!.similar[0]?.id).toBe('INC-0001');
+    const texts = fetchMock.mock.calls.map(([, init]) => JSON.parse(init!.body as string).text as string);
+    expect(texts).toHaveLength(4);
+    for (const text of texts) expect(text).toContain('same pattern as INC-0001 (fixed in 818)');
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
 it('sends webhooks with a summary, never the frozen samples or spans', async () => {
   const bodies: any[] = [];
   const server = http.createServer((req, res) => {

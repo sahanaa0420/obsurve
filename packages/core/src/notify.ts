@@ -1,5 +1,5 @@
 import { Incident } from './types';
-import { formatMs } from './report';
+import { afterFix } from './report';
 import { incidentSummary, SimilarDetail } from './incident';
 
 export type IncidentEvent = 'opened' | 'fixed' | 'rolled_back';
@@ -10,7 +10,7 @@ const incidentUrl = (publicUrl: string, id: string) => `${publicUrl.replace(/\/+
 export function incidentText(incident: Incident, event: IncidentEvent, publicUrl?: string, similar: SimilarDetail[] = []): string {
   const v = incident.verification;
   const what = event === 'opened' ? `opened (${incident.severity})`
-    : v ? `${event === 'fixed' ? 'fixed in' : 'rolled back to'} ${v.version} (p95 now ${formatMs(v.p95)})`
+    : v ? `${event === 'fixed' ? 'fixed in' : 'rolled back to'} ${v.version} (${afterFix(incident)})`
     : event.replace('_', ' ');
   const m = event === 'opened' ? similar[0] : undefined;
   const same = m ? ` · same pattern as ${m.id}${m.fixedIn ? ` (fixed in ${m.fixedIn})` : ''}` : '';

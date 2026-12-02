@@ -20,6 +20,15 @@ describe('Overview', () => {
     expect(global.fetch).toHaveBeenCalledWith('/api/status', expect.anything());
   });
 
+  it('says no regressions were detected, and does not pulse a deploy whose 24 h watch ended unjudged (R16)', async () => {
+    const svc = status.services[0];
+    const old = { ...svc.latestDeploy!, verdict: 'watching' as const, firstSeenMs: Date.now() - 25 * 3_600_000 };
+    const { container } = renderWith({ services: [{ ...svc, latestDeploy: old }], incidents: [] });
+    expect(await screen.findByText('No regressions detected in recent deploys.')).toBeInTheDocument();
+    expect(screen.getByText('not judged')).toBeInTheDocument();
+    expect(container.querySelector('.watching')).toBeNull();
+  });
+
   it('explains how to send data when no service has reported yet', async () => {
     renderWith({ services: [], incidents: [] });
     expect(await screen.findByText(/OTEL_EXPORTER_OTLP_ENDPOINT=/)).toBeInTheDocument();

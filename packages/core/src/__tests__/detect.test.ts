@@ -49,4 +49,10 @@ describe('isRecovered', () => {
     expect(isRecovered(base, { durations: draw(12, 500, 100), errors: 0 })).toBe(true);
     expect(isRecovered(base, { durations: draw(13, 500, 160), errors: 0 })).toBe(false);
   });
+  it('stays false while the error rate is more than 1 point above baseline (R14)', () => {
+    const base = { durations: draw(15, 2000, 50, 0.3), errors: 20 }; // 1%
+    expect(checkRegression(base, { durations: draw(16, 2000, 50, 0.3), errors: 200 }).errorsRegressed).toBe(true); // the incident: 10%
+    expect(isRecovered(base, { durations: draw(17, 300, 50, 0.3), errors: 9 })).toBe(false); // a "fix" at 3%
+    expect(isRecovered(base, { durations: draw(18, 400, 50, 0.3), errors: 6 })).toBe(true); // a fix at 1.5%
+  });
 });

@@ -1,4 +1,4 @@
-import type { Analysis, Incident, Finding, IncidentSummary, DeployRow, Verdict } from './types';
+import type { Analysis, Incident, Finding, IncidentSummary, DeployCheckRow, DeployRow, Verdict } from './types';
 import type { StatusResponse } from './api';
 import type { SimilarDetail } from './incident';
 
@@ -15,6 +15,20 @@ const ago = (ms: number, now: number): string => {
   const m = Math.max(0, Math.round((now - ms) / 60_000));
   return m < 60 ? `${m}m ago` : m < 2880 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
 };
+
+/** The numbers after a fix, in the incident's own terms: p95 for latency, error rate for errors, both for both. */
+export function afterFix(i: Pick<Incident, 'kind' | 'verification'>): string {
+  const v = i.verification;
+  if (!v) return '';
+  const errors = i.kind !== 'latency' && v.errorRate !== undefined;
+  const latency = i.kind !== 'errors' || !errors;
+  return [latency && `p95 now ${formatMs(v.p95)}`, errors && `error rate now ${formatPct(v.errorRate!)}`].filter(Boolean).join(', ');
+}
+
+/** A deploy whose 24 h watch ended without enough traffic on any endpoint is not judged, not "watching" forever. */
+function verdictText(d: { verdict: Verdict; firstSeenMs: number }, nowMs: number): string {
+  return d.verdict === 'watching' && nowMs - d.firstSeenMs >= 86_400_000 ? 'not judged (too little traffic in 24 h)' : d.verdict;
+}
 
 function findingLines(f: Finding): string[] {
   const sign = f.impactMs < 0 ? '-' : '+';
@@ -59,7 +73,7 @@ export function formatIncident(i: Incident, similar?: SimilarDetail[], nowMs = D
   const out = [`${cleanText(i.id)}  [${cleanText(i.severity)}]  ${cleanText(i.title)}`, `opened ${ago(i.timestamp, nowMs)} · status: ${cleanText(i.status)}`];
   if (i.verification) {
     const v = i.verification;
-    out.push(`${v.status === 'fixed' ? 'fixed' : 'rolled back'} in ${cleanText(v.version)} (p95 ${formatMs(v.p95)})`);
+    out.push(`${v.status === 'fixed' ? 'fixed in' : 'rolled back to'} ${cleanText(v.version)} (${afterFix(i)})`);
     for (const c of v.confirmed) out.push(`confirmed cause: ${cleanText(c)}`);
   } else if (i.stillRegressedIn) {
     out.push(`still regressed in ${cleanText(i.stillRegressedIn)}`);
@@ -89,7 +103,7 @@ export function formatStatus(s: StatusResponse, nowMs = Date.now()): string {
   const out = ['Services (last 24h)'];
   for (const x of s.services) {
     const d = x.latestDeploy;
-    out.push(`  ${cleanText(x.service)} (${cleanText(x.environment)})  ${n(x.requests24h)} requests  ${d ? `${cleanText(d.version)}: ${cleanText(d.verdict)}` : 'no version reported'}  last seen ${ago(x.lastSeenMs, nowMs)}`);
+    out.push(`  ${cleanText(x.service)} (${cleanText(x.environment)})  ${n(x.requests24h)} requests  ${d ? `${cleanText(d.version)}: ${verdictText(d, nowMs)}` : 'no version reported'}  last seen ${ago(x.lastSeenMs, nowMs)}`);
   }
   out.push('', formatIncidentList(s.incidents, nowMs));
   return out.join('\n');
@@ -109,10 +123,13 @@ export function formatIncidentList(list: IncidentSummary[], nowMs = Date.now()):
   return list.map((i) => `${cleanText(i.id)}  [${cleanText(i.severity)}] ${i.status}  ${cleanText(i.title)}  (${ago(i.timestamp, nowMs)})`).join('\n');
 }
 
-export function formatDeploys(list: Array<DeployRow & { verdict: Verdict }>, nowMs = Date.now()): string {
+export function formatDeploys(list: Array<DeployRow & { verdict: Verdict; checks?: DeployCheckRow[] }>, nowMs = Date.now()): string {
   if (!list.length) return 'No deploys seen yet.';
-  return list.map((d) =>
-    `${cleanText(d.service)} (${cleanText(d.environment)})  ${cleanText(d.version)}${d.baselineVersion ? ` (was ${cleanText(d.baselineVersion)})` : ''}  ${cleanText(d.verdict)}  first seen ${ago(d.firstSeenMs, nowMs)}`).join('\n');
+  return list.map((d) => {
+    const low = d.checks?.filter((c) => c.status === 'insufficient_data').length ?? 0;
+    return `${cleanText(d.service)} (${cleanText(d.environment)})  ${cleanText(d.version)}${d.baselineVersion ? ` (was ${cleanText(d.baselineVersion)})` : ''}  ${verdictText(d, nowMs)}  first seen ${ago(d.firstSeenMs, nowMs)}`
+      + (low ? `  · not enough traffic to judge: ${low} endpoint${low === 1 ? '' : 's'}` : '');
+  }).join('\n');
 }
 
 /** Incident ids are minted as INC-<number>; anything else (e.g. a service named inc-billing) is a service name. */

@@ -192,7 +192,8 @@ export interface Incident {
   candidateSample: { durations: number[]; errors: number };
   exampleSpans: { baseline: SpanRow[]; candidate: SpanRow[] };
   similar: Array<{ id: string; similarity: number }>;
-  verification?: { atMs: number; version: string; status: 'fixed' | 'rolled_back'; p95: number; confirmed: string[] };
+  /** errorRate: absent on incidents verified before it was recorded */
+  verification?: { atMs: number; version: string; status: 'fixed' | 'rolled_back'; p95: number; errorRate?: number; confirmed: string[] };
   stillRegressedIn?: string;
   notes: Array<{ atMs: number; text: string }>;
 }

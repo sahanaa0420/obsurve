@@ -163,6 +163,24 @@ function SimilarLine({ d }: { d?: SimilarDetail }) {
   );
 }
 
+/** "p95 now …", "error rate now …" or both, by what regressed (older incidents have no recorded error rate). */
+function AfterFix({ inc, v }: { inc: Incident; v: NonNullable<Incident['verification']> }) {
+  const a = inc.analysis;
+  const errors = inc.kind !== 'latency' && v.errorRate !== undefined;
+  const latency = inc.kind !== 'errors' || !errors;
+  const was = (fmt: (x: number) => string, c: number, b: number) =>
+    <span className="muted"> (was <span className="num">{fmt(c)}</span> on {inc.candidateVersion}, <span className="num">{fmt(b)}</span> on {inc.baselineVersion})</span>;
+  return (
+    <>
+      {latency && <>p95 now <b className="num">{ms(v.p95)}</b>{was(ms, a.candidate.p95, a.baseline.p95)}</>}
+      {latency && errors && <span className="muted"> · </span>}
+      {errors && <>error rate now <b className="num">{pct(v.errorRate!)}</b>{was(pct, a.candidate.errorRate, a.baseline.errorRate)}</>}
+    </>
+  );
+}
+
+const STILL = new Map<Incident['kind'], string>([['latency', 'still slower than'], ['errors', 'still failing more often than'], ['latency+errors', 'still slower and failing more often than']]);
+
 function Verification({ inc }: { inc: Incident }) {
   const v = inc.verification;
   if (v) {
@@ -174,8 +192,8 @@ function Verification({ inc }: { inc: Incident }) {
         <div className="verify-head">
           <h2 className="verify-title">{fixed ? `Fixed in ${v.version}` : `Rolled back to ${v.version}`}</h2>
           <p>
-            p95 now <b className="num">{ms(v.p95)}</b>
-            <span className="muted"> (was <span className="num">{ms(inc.analysis.candidate.p95)}</span> on {inc.candidateVersion}, <span className="num">{ms(inc.analysis.baseline.p95)}</span> on {inc.baselineVersion}) · verified {ago(v.atMs)}</span>
+            <AfterFix inc={inc} v={v} />
+            <span className="muted"> · verified {ago(v.atMs)}</span>
           </p>
         </div>
         {causes.length > 0 && (
@@ -196,7 +214,7 @@ function Verification({ inc }: { inc: Incident }) {
     return (
       <section className="verify bad" aria-label="Verification">
         <h2 className="verify-title">Still regressed in {inc.stillRegressedIn}</h2>
-        <p className="muted">{inc.candidateVersion} stopped serving, but {inc.stillRegressedIn} is still slower than {inc.baselineVersion}. The incident stays open.</p>
+        <p className="muted">{inc.candidateVersion} stopped serving, but {inc.stillRegressedIn} is {STILL.get(inc.kind) ?? 'still regressed against'} {inc.baselineVersion}. The incident stays open.</p>
       </section>
     );
   }

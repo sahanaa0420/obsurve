@@ -1,5 +1,6 @@
-import { isIncidentId, cleanText, formatAnalysis, formatIncident, formatStatus, parseSince } from '../report';
-import { Analysis, Incident, OpStats, RegressionCheck } from '../types';
+import { isIncidentId, cleanText, formatAnalysis, formatDeploys, formatIncident, formatStatus, parseSince } from '../report';
+import { incidentText } from '../notify';
+import { Analysis, DeployCheckRow, Incident, OpStats, RegressionCheck } from '../types';
 
 const check: RegressionCheck = {
   status: 'regressed', latencyRegressed: true, errorsRegressed: false,
@@ -57,6 +58,29 @@ describe('report formatting', () => {
     expect(formatIncident(inc)).toContain('  INC-0001 (90% similar)\n');
     const d = [{ id: 'INC-0001', similarity: 0.9, service: 'checkout', endpoint: 'POST /checkout', title: 't', status: 'fixed' as const, fixedIn: '818', lastNote: 'disabled cache' }];
     expect(formatIncident(inc, d)).toContain('INC-0001 (90% similar) · checkout POST /checkout · fixed in 818 · note: "disabled cache"');
+  });
+  it('describes the fix in the incident\'s own terms: p95, error rate or both (M6)', () => {
+    const v = { atMs: 2, version: '818', status: 'fixed' as const, p95: 200, errorRate: 0.012, confirmed: [] };
+    const fixedIn = (kind: Incident['kind']) => {
+      const inc = { ...incident(), kind, verification: v };
+      return [formatIncident(inc).split('\n')[2], incidentText(inc, 'fixed')];
+    };
+    expect(fixedIn('latency')).toEqual(['fixed in 818 (p95 now 200ms)', 'INC-1 fixed in 818 (p95 now 200ms): checkout slower']);
+    expect(fixedIn('errors')).toEqual(['fixed in 818 (error rate now 1.2%)', 'INC-1 fixed in 818 (error rate now 1.2%): checkout slower']);
+    expect(fixedIn('latency+errors')[1]).toBe('INC-1 fixed in 818 (p95 now 200ms, error rate now 1.2%): checkout slower');
+    // stored before error rates were recorded
+    expect(incidentText({ ...incident(), kind: 'errors' }, 'rolled_back')).toBe('INC-1 rolled back to 818 (p95 now 200ms): checkout slower');
+  });
+  it('formatDeploys lists low-traffic endpoints apart and stops saying watching after 24 h (R16)', () => {
+    const NOW = 1_800_000_000_000, H = 3_600_000;
+    const c = (endpoint: string, status: DeployCheckRow['status']): DeployCheckRow =>
+      ({ service: 'checkout', environment: 'prod', version: '818', endpoint, status, checkedMs: NOW, check });
+    const d = { service: 'checkout', environment: 'prod', version: '818', baselineVersion: '817', firstSeenMs: NOW - H, lastSeenMs: NOW, resource: {},
+      verdict: 'healthy' as const, checks: [c('POST /checkout', 'healthy'), c('GET /a', 'insufficient_data'), c('GET /b', 'insufficient_data')] };
+    expect(formatDeploys([d], NOW)).toBe('checkout (prod)  818 (was 817)  healthy  first seen 1h ago  · not enough traffic to judge: 2 endpoints');
+    const quiet = { ...d, verdict: 'watching' as const, checks: [c('GET /a', 'insufficient_data')] };
+    expect(formatDeploys([quiet], NOW)).toContain('  watching  ');
+    expect(formatDeploys([{ ...quiet, firstSeenMs: NOW - 25 * H }], NOW)).toContain('  not judged (too little traffic in 24 h)  ');
   });
   it('formatStatus handles empty', () => {
     expect(formatStatus({ services: [], incidents: [] })).toContain('No services');
