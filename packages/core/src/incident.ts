@@ -1,0 +1,103 @@
+import { Analysis, CausalNode, Finding, Incident, OpStats, RegressionCheck, RequestRow } from './types';
+import { IncidentGenome } from './genome';
+import { isRecovered, Sample } from './detect';
+import { opStats } from './compare';
+import { quantile } from './stats';
+import { formatMs, formatPct } from './report';
+
+const SAMPLE_CAP = 2000;
+
+export function severityOf(c: RegressionCheck): Incident['severity'] {
+  const ratio = c.latencyRegressed ? c.candidateP95 / Math.max(c.baselineP95, 1) : 0;
+  const rise = c.errorsRegressed ? c.candidateErrorRate - c.baselineErrorRate : 0;
+  if (ratio >= 3 || rise >= 0.1) return 'critical';
+  if (ratio >= 2 || rise >= 0.05) return 'high';
+  return 'medium';
+}
+
+const kindOf = (c: RegressionCheck): Incident['kind'] =>
+  c.latencyRegressed && c.errorsRegressed ? 'latency+errors' : c.errorsRegressed ? 'errors' : 'latency';
+
+export function incidentTitle(a: Analysis): string {
+  const { check: c } = a;
+  const head = `${a.service}: ${a.endpoint}`, since = `since ${a.candidate.version}`;
+  if (c.latencyRegressed && c.errorsRegressed) return `${head} slower and failing ${since}`;
+  if (c.errorsRegressed) return `${head} errors up ${since} (${formatPct(c.baselineErrorRate)} → ${formatPct(c.candidateErrorRate)})`;
+  return `${head} slower ${since} (p95 ${formatMs(c.baselineP95)} → ${formatMs(c.candidateP95)})`;
+}
+
+export function causalChain(a: Analysis): CausalNode[] {
+  const kind = kindOf(a.check);
+  const symptom: CausalNode = {
+    id: 'symptom', type: `${kind === 'latency+errors' ? 'latency_error' : kind}_regression`, description: incidentTitle(a), children: [], evidence: [],
+  };
+  const causes = a.findings.filter((f) => f.kind !== 'removed_operation').map((f, i): CausalNode => ({
+    id: `f${i}`, type: `${f.kind}:${f.category}`, description: f.summary, children: ['symptom'], evidence: [],
+  }));
+  const deploy: CausalNode = {
+    id: 'deploy', type: 'deploy', description: `deploy ${a.candidate.version}`,
+    children: causes.length ? causes.map((n) => n.id) : ['symptom'], evidence: [],
+  };
+  return [deploy, ...causes, symptom];
+}
+
+const sample = (rows: RequestRow[]): Sample => {
+  const newest = [...rows].sort((x, y) => x.startMs - y.startMs).slice(-SAMPLE_CAP);
+  return { durations: newest.map((r) => r.durationMs), errors: newest.filter((r) => r.isError).length };
+};
+
+export function buildIncident(args: {
+  id: string; analysis: Analysis; baseline: RequestRow[]; candidate: RequestRow[];
+  exampleSpans: Incident['exampleSpans']; past: Incident[];
+}): Incident {
+  const { id, analysis: a } = args;
+  const chain = causalChain(a);
+  const genome = new IncidentGenome();
+  const incident: Incident = {
+    id, title: incidentTitle(a), timestamp: a.candidate.toMs, severity: severityOf(a.check), status: 'open',
+    service: a.service, environment: a.environment, endpoint: a.endpoint,
+    baselineVersion: a.baseline.version, candidateVersion: a.candidate.version, kind: kindOf(a.check),
+    fingerprint: genome.generateFingerprint(chain), causalChain: chain, analysis: a,
+    baselineSample: sample(args.baseline), candidateSample: sample(args.candidate),
+    exampleSpans: args.exampleSpans, similar: [], notes: [],
+  };
+  incident.similar = genome.findSimilarIncidents(incident, args.past.filter((p) => p.id !== id)).slice(0, 3)
+    .map((s) => ({ id: s.incident.id, similarity: Math.round(s.similarity * 100) / 100 }));
+  return incident;
+}
+
+const ZERO: OpStats = { presence: 0, callsPerRequest: 0, perCallMs: 0, meanCriticalMs: 0, errorRate: 0 };
+
+export function confirmedCauses(findings: Finding[], now: Record<string, OpStats>): string[] {
+  return findings.filter((f) => {
+    const n = now[f.op] ?? ZERO, b = f.baseline;
+    switch (f.kind) {
+      case 'new_operation': return n.presence <= 0.05;
+      case 'more_calls': return n.callsPerRequest <= b.callsPerRequest * 1.2;
+      case 'slower_calls': return n.perCallMs <= b.perCallMs * 1.15;
+      case 'self_time': case 'changed': return n.meanCriticalMs <= b.meanCriticalMs + Math.max(5, 0.1 * b.meanCriticalMs);
+      case 'new_errors': return n.errorRate <= b.errorRate + 0.005;
+      default: return false;
+    }
+  }).map((f) => f.op);
+}
+
+export function verifyIncident(incident: Incident, current: RequestRow[], atMs: number, minRequests = 50):
+  Pick<Incident, 'status' | 'verification' | 'stillRegressedIn'> {
+  const counts = new Map<string, number>();
+  for (const r of current) counts.set(r.version, (counts.get(r.version) ?? 0) + 1);
+  const newest = current.reduce<RequestRow | undefined>((m, r) => (!m || r.startMs >= m.startMs ? r : m), undefined);
+  let version = newest?.version ?? '', best = 0;
+  for (const [v, n] of counts) if (n > best || (n === best && v === newest?.version)) { version = v; best = n; }
+
+  const s = sample(current);
+  if (!isRecovered(incident.baselineSample, s, minRequests)) return { status: 'open', stillRegressedIn: version };
+  const status = current.every((r) => r.version === incident.baselineVersion) ? 'rolled_back' : 'fixed';
+  return {
+    status,
+    verification: {
+      atMs, version, status, p95: quantile([...s.durations].sort((a, b) => a - b), 0.95),
+      confirmed: confirmedCauses(incident.analysis.findings, opStats(current)),
+    },
+  };
+}

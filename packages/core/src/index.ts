@@ -16,3 +16,4 @@ export * from './profile';
 export * from './synthetic';
 export * from './compare';
 export * from './report';
+export * from './incident';

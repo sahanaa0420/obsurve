@@ -1,0 +1,91 @@
+import { makeTempStorage, TempStorage } from './helpers/tmp-db';
+import { OTLPReceiver } from '../otlp-receiver';
+import { syntheticTraces, SyntheticVersion } from '../synthetic';
+import { profileSettled } from '../profile';
+import { compareRequests } from '../compare';
+import { buildIncident, causalChain, confirmedCauses, incidentTitle, severityOf, verifyIncident } from '../incident';
+import { RegressionCheck, RequestRow } from '../types';
+
+const T0 = 1_700_000_000_000, HOUR = 3_600_000;
+const endpoint = { method: 'POST', route: '/checkout' };
+const mk = (service: string, version: string, calls: SyntheticVersion['calls']): SyntheticVersion => ({ service, version, endpoint, selfMs: 15, calls });
+const good = (s: string) => mk(s, '816', [{ name: 'SELECT carts', category: 'postgresql', medianMs: 40 }]);
+const bad = (s: string) => mk(s, '817', [
+  { name: 'redis GET cart', category: 'redis', medianMs: 600 },
+  { name: 'SELECT carts', category: 'postgresql', medianMs: 40, calls: 6 },
+]);
+const fixed = (s: string) => ({ ...good(s), version: '818' });
+
+let t: TempStorage;
+beforeEach(() => { t = makeTempStorage(); });
+afterEach(() => t.cleanup());
+
+async function setup(service: string) {
+  const rx = new OTLPReceiver(t.storage, 0, { quiet: true });
+  const versions = [good(service), bad(service), fixed(service)];
+  for (const [i, v] of versions.entries()) {
+    const startMs = T0 + i * HOUR;
+    await rx.ingestTraces(syntheticTraces(v, { startMs, endMs: startMs + HOUR, requests: 300, seed: i + 1 }));
+  }
+  profileSettled(t.storage, T0 + 5 * HOUR, 0);
+  const list = (version: string): RequestRow[] =>
+    t.storage.listRequests({ service, environment: 'default', version, limit: 2000, withProfile: true });
+  const [b, c, f] = [list('816'), list('817'), list('818')];
+  const analysis = compareRequests({
+    service, environment: 'default', endpoint: 'POST /checkout', baselineVersion: '816', candidateVersion: '817', baseline: b, candidate: c,
+  });
+  return { b, c, f, analysis, incident: buildIncident({ id: `inc-${service}`, analysis, baseline: b, candidate: c, exampleSpans: { baseline: [], candidate: [] }, past: [] }) };
+}
+
+const chk = (o: Partial<RegressionCheck>): RegressionCheck => ({
+  status: 'regressed', latencyRegressed: false, errorsRegressed: false, baselineRequests: 100, candidateRequests: 100,
+  baselineP50: 50, baselineP95: 100, candidateP50: 50, candidateP95: 100, baselineErrorRate: 0.01, candidateErrorRate: 0.01,
+  mannWhitneyP: 0, tailShare: 0, tailP: 0, errorP: 0, ...o,
+});
+
+it('grades severity', () => {
+  const lat = (x: number) => chk({ latencyRegressed: true, candidateP95: 100 * x });
+  expect(severityOf(lat(3.2))).toBe('critical');
+  expect(severityOf(lat(2.1))).toBe('high');
+  expect(severityOf(lat(1.4))).toBe('medium');
+  expect(severityOf(chk({ errorsRegressed: true, candidateErrorRate: 0.07 }))).toBe('high');
+});
+
+it('titles, chains and freezes samples', async () => {
+  const { analysis, incident, c } = await setup('checkout');
+  expect(incidentTitle(analysis)).toMatch(/^checkout: POST \/checkout slower since 817 \(p95 \d+ms → [\d.]+s\)$/);
+  expect(causalChain(analysis).map((n) => n.type)).toEqual(['deploy', 'new_operation:redis', 'more_calls:postgresql', 'latency_regression']);
+  expect(incident).toMatchObject({ status: 'open', timestamp: analysis.candidate.toMs, kind: 'latency', similar: [], notes: [] });
+  expect(incident.candidateSample.durations).toHaveLength(c.length);
+});
+
+it('caps frozen samples at the newest 2000', async () => {
+  const { analysis, c } = await setup('checkout');
+  const rows = Array.from({ length: 2500 }, (_, i) => ({ ...c[0], startMs: i, durationMs: i }));
+  const inc = buildIncident({ id: 'x', analysis, baseline: rows, candidate: [], exampleSpans: { baseline: [], candidate: [] }, past: [] });
+  expect(inc.baselineSample.durations).toHaveLength(2000);
+  expect(Math.min(...inc.baselineSample.durations)).toBe(500);
+});
+
+it('finds the same pattern on another service', async () => {
+  const first = (await setup('checkout')).incident;
+  const second = await setup('billing');
+  const inc = buildIncident({ id: 'inc-2', analysis: second.analysis, baseline: second.b, candidate: second.c, exampleSpans: { baseline: [], candidate: [] }, past: [first, { ...first, id: 'inc-2' }] });
+  expect(inc.similar).toEqual([{ id: first.id, similarity: 1 }]);
+});
+
+it('verifies fix, rollback and still-regressed', async () => {
+  const { incident, b, c, f } = await setup('checkout');
+  const fx = verifyIncident(incident, f, 123);
+  expect(fx.status).toBe('fixed');
+  expect(fx.verification).toMatchObject({ atMs: 123, version: '818', status: 'fixed' });
+  expect(fx.verification!.confirmed).toEqual(expect.arrayContaining(['redis GET cart', 'SELECT carts']));
+  expect(verifyIncident(incident, b, 1).status).toBe('rolled_back');
+  expect(verifyIncident(incident, c, 1)).toEqual({ status: 'open', stillRegressedIn: '817' });
+});
+
+it('treats a missing op as zero', () => {
+  const z = { presence: 0, callsPerRequest: 0, perCallMs: 0, meanCriticalMs: 0, errorRate: 0 };
+  const f = (kind: any, op: string) => ({ op, kind, category: 'x', impactMs: 0, share: 0, baseline: { ...z, callsPerRequest: 1, perCallMs: 5 }, candidate: z, slowShare: 0, fastShare: 0, summary: '' });
+  expect(confirmedCauses([f('new_operation', 'a'), f('removed_operation', 'b'), f('slower_calls', 'c')], Object.create(null))).toEqual(['a', 'c']);
+});
