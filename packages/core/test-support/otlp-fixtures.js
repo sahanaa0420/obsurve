@@ -157,11 +157,65 @@ async function buildLogs() {
   return { body, logBody: 'user login ok', email: 'carol@example.com' };
 }
 
-module.exports = { buildTraces, buildMetrics, buildLogs, TRACE_ID };
+/**
+ * One versioned service: `requests` traces, each a SERVER root `POST /checkout` (http.route) with a
+ * `SELECT carts` child (postgresql). `slow` adds a new `redis GET cart` (~300 ms) and 5 extra `SELECT carts`.
+ * Requests start at `startMs` and are spread 100 ms apart (deterministic jitter, no randomness).
+ */
+async function buildServiceTraces({ service = 'checkout', version, startMs, requests = 200, slow = false, spacingMs = 100 }) {
+  let traceCounter = 0;
+  let spanCounter = 0;
+  const exporter = new InMemorySpanExporter();
+  const provider = new BasicTracerProvider({
+    resource: resourceFromAttributes({ 'service.name': service, 'service.version': version, 'deployment.environment.name': 'production' }),
+    spanProcessors: [new SimpleSpanProcessor(exporter)],
+    idGenerator: {
+      generateTraceId: () => hex(++traceCounter, 8) + hex(Math.floor(startMs), 24),
+      generateSpanId: () => hex(++spanCounter, 16),
+    },
+  });
+  const tracer = provider.getTracer('obsurve-fixtures', '1.0.0');
+  const at = (ms) => [Math.floor(ms / 1000), Math.round((ms % 1000) * 1e6)];
+  for (let i = 0; i < requests; i++) {
+    const t0 = startMs + i * spacingMs;
+    const jitter = (i * 7) % 11; // 0..10 ms
+    let cursor = t0 + 5;
+    const root = tracer.startSpan('POST /checkout', {
+      kind: 1, startTime: at(t0), attributes: { 'http.route': '/checkout', 'http.request.method': 'POST' },
+    }, ROOT_CONTEXT);
+    const ctx = trace.setSpan(ROOT_CONTEXT, root);
+    const call = (name, dur, attrs) => {
+      const s = tracer.startSpan(name, { kind: 3, startTime: at(cursor), attributes: attrs }, ctx);
+      cursor += dur;
+      s.end(at(cursor));
+    };
+    call('SELECT carts', 40 + jitter, { 'db.system.name': 'postgresql' });
+    if (slow) {
+      call('redis GET cart', 300 + jitter, { 'db.system.name': 'redis' });
+      for (let k = 0; k < 5; k++) call('SELECT carts', 40 + jitter, { 'db.system.name': 'postgresql' });
+    }
+    cursor += 5;
+    root.end(at(cursor));
+  }
+  const spans = exporter.getFinishedSpans();
+  const body = Buffer.from(ProtobufTraceSerializer.serializeRequest(spans));
+  await provider.shutdown();
+  return { body, spanCount: spans.length };
+}
+
+module.exports = { buildServiceTraces, buildTraces, buildMetrics, buildLogs, TRACE_ID };
 
 if (require.main === module) {
   const fs = require('fs');
   const path = require('path');
+  if (process.argv[2] === 'service') {
+    // service <out.pb> <service> <version> <startMs> <requests> <slow|fast> <spacingMs>
+    const [, , , out, service, version, startMs, requests, slow, spacingMs] = process.argv;
+    buildServiceTraces({ service, version, startMs: Number(startMs), requests: Number(requests), slow: slow === 'slow', spacingMs: Number(spacingMs) })
+      .then((r) => fs.writeFileSync(out, r.body))
+      .catch((e) => { console.error(e); process.exit(1); });
+    return;
+  }
   const outDir = process.argv[2];
   if (!outDir) {
     console.error('usage: otlp-fixtures.js <outDir>');

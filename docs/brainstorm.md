@@ -1,3 +1,5 @@
+> Historical: the original v0 vision. Current design: docs/superpowers/specs/2026-12-02-regression-detective-design.md
+
 # obsurve Brainstorm: Loop Engineering
 
 ## The Core Insight

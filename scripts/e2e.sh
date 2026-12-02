@@ -16,6 +16,13 @@ LOOP="node $ROOT/packages/cli/dist/index.js"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/obsurve-e2e.XXXXXX")"
 export OBSURVE_DB_PATH="$WORK/data.db"
 SERVE_PID=""
+TOKEN="e2e-token"
+# Legacy fixtures carry 2023 timestamps: keep retention long so the watcher's prune does not delete them.
+export OBSURVE_TOKEN="$TOKEN" OBSURVE_WATCH_INTERVAL_MS=500 OBSURVE_SETTLE_MS=0 OBSURVE_RETENTION_DAYS=36500
+
+# Every request to the server carries the token (Bearer works for OTLP and the API).
+# NOAUTH=1 <command> sends the request without it.
+curl() { if [ -n "${NOAUTH:-}" ]; then command curl "$@"; else command curl -H "Authorization: Bearer $TOKEN" "$@"; fi; }
 
 cleanup() {
   local code=$?
@@ -70,14 +77,31 @@ expect_fail() {
   ok "$msg"
 }
 
+# post_service <service> <version> <startOffsetMs> <requests> <slow|fast> <spacingMs>: protobuf from the official SDK, startOffset is ms before now
+post_service() {
+  node "$ROOT/packages/core/test-support/otlp-fixtures.js" service "$WORK/svc.pb" "$1" "$2" "$(( $(date +%s) * 1000 - $3 ))" "$4" "$5" "$6" || fail "build $1 $2 fixture"
+  http_status 200 "$1 $2: $4 requests accepted" -X POST "$OTLP/v1/traces" -H 'Content-Type: application/x-protobuf' --data-binary @"$WORK/svc.pb"
+}
+
 free_port() { node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'; }
 
-wait_for() { # wait_for <url> <message>
+wait_for() { # wait_for <url> <message> (health endpoints; auth is attached by the curl wrapper)
   for _ in $(seq 1 50); do
     if curl -fsS -o /dev/null "$1" 2>/dev/null; then ok "$2"; return 0; fi
     sleep 0.2
   done
   fail "$2 (timeout waiting for $1)"
+}
+
+# poll <message> <command...>: run until it succeeds (max 20 s); on timeout print the last response and fail
+poll() {
+  local msg="$1"; shift
+  for _ in $(seq 1 40); do
+    if "$@" >"$WORK/poll.out" 2>&1; then ok "$msg"; return 0; fi
+    sleep 0.5
+  done
+  echo "  last response: $(head -c 800 "$WORK/poll.out")" >&2
+  fail "$msg (timeout after 20s)"
 }
 
 wait_exit() { # wait_exit <pid> <message>: process must exit by itself within 10s, return its exit code
@@ -96,6 +120,7 @@ OTLP_PORT="${E2E_OTLP_PORT:-$(free_port)}"
 API_PORT="${E2E_API_PORT:-$(free_port)}"
 OTLP="http://127.0.0.1:$OTLP_PORT"
 API="http://127.0.0.1:$API_PORT"
+export OBSURVE_URL="$API"
 echo "obsurve e2e: work=$WORK otlp=$OTLP_PORT api=$API_PORT"
 
 cd "$ROOT"
@@ -232,6 +257,27 @@ grep -q '<div id="root">' "$WORK/index.html" || fail "API / is not the built ind
 ok "GET / on the API port returns built index.html"
 curl -fsS "$API/api/traces" >"$WORK/ui-traces.json" || fail "GET /api/traces"
 assert_json "$WORK/ui-traces.json" "d.some(t => t.traceId === '$PB_TRACE_ID')" "/api/traces still works on the UI port"
+
+step "9b. regression story: v1 -> v2 (slow) -> v3 (fixed), through real processes"
+NOAUTH=1 http_status 401 "OTLP without token is rejected" -X POST "$OTLP/v1/traces" -H 'Content-Type: application/x-protobuf' --data-binary @/dev/null
+NOAUTH=1 http_status 401 "API without token is rejected" "$API/api/incidents"
+# timeline (ms before now): v1 -30min..-13min, v2 -10min..-3min, v3 -3min..now
+post_service checkout v1 1800000 200 fast 5000
+post_service checkout v2 600000 200 slow 2000
+inc_ready() { NOAUTH=1 curl -fsS -u "e2e:$TOKEN" "$API/api/incidents" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if(!Array.isArray(d)||d.length!==1){console.log(JSON.stringify(d).slice(0,800));process.exit(1)}'; }
+poll "watcher opened exactly one incident (Basic auth)" inc_ready
+curl -fsS "$API/api/incidents/INC-0001" >"$WORK/inc.json" || fail "GET /api/incidents/INC-0001"
+assert_json "$WORK/inc.json" "d.service === 'checkout' && d.candidateVersion === 'v2' && d.baselineVersion === 'v1'" "incident is checkout v1 -> v2"
+assert_json "$WORK/inc.json" "d.analysis.findings[0].op === 'redis GET cart'" "top finding is redis GET cart"
+$LOOP why INC-0001 >"$WORK/why.out" || fail "loop why INC-0001"
+grep -q "Where the time went" "$WORK/why.out" && grep -q "redis GET cart" "$WORK/why.out" || { cat "$WORK/why.out"; fail "loop why lacks 'Where the time went' / redis GET cart"; }
+ok "loop why INC-0001 explains the regression"
+$LOOP status >"$WORK/status.out" || fail "loop status"
+grep -q "checkout" "$WORK/status.out" || { cat "$WORK/status.out"; fail "loop status lacks checkout"; }
+ok "loop status lists checkout"
+post_service checkout v3 180000 200 fast 800
+inc_fixed() { curl -fsS "$API/api/incidents/INC-0001" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if(d.status!=="fixed"){console.log(d.status);process.exit(1)}'; }
+poll "incident verified fixed after v3" inc_fixed
 
 step "10. graceful shutdown of loop serve"
 kill -TERM "$SERVE_PID"; wait_exit "$SERVE_PID" "loop serve on SIGTERM"

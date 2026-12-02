@@ -1,469 +1,149 @@
 # obsurve
 
-**Loop Engineering: A runtime that learns how software behaves.**
+obsurve watches the OpenTelemetry traces your services already send. When a new version of a service goes out and an endpoint gets slower or starts failing, it opens an incident and tells you which operation caused it: the new Redis call, the query that now runs six times per request, the slower dependency. When you ship a fix, it checks the numbers again and marks the incident fixed. It is one Node process with a SQLite file, no other infrastructure.
 
-<div align="center">
-
-```
-OBSERVE → UNDERSTAND → HYPOTHESIZE → EXPERIMENT → DECIDE → SIMULATE → ACT → VERIFY → LEARN
-    ↑                                                                                    ↓
-    └────────────────────────────────────────────────────────────────────────────────────┘
-```
-
-[![CI](https://github.com/sahanaa0420/obsurve/workflows/CI/badge.svg)](https://github.com/sahanaa0420/obsurve/actions)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.3-blue)](https://www.typescriptlang.org/)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-
-</div>
-
-## The Problem
-
-Traditional observability is broken. You instrument systems, emit telemetry, store it in dashboards, and then... humans stare at graphs trying to find patterns. The feedback loop is:
-
-1. System behaves
-2. Telemetry emitted
-3. Human investigates (maybe)
-4. Human hypothesizes (slowly)
-5. Human tests hypothesis (if they have time)
-6. Eventually someone maybe learns something
-
-**This doesn't scale.**
-
-## The Solution: Loop Engineering
-
-obsurve introduces **Loop Engineering** — a new category where systems don't just emit telemetry, they actively reason about their own behavior. Software that observes, understands, and learns from itself.
-
-### Core Primitives
-
-Instead of `log()`, `metric()`, `span()`, obsurve provides:
-
-- **`observe()`** — Capture runtime behavior structurally
-- **`reason()`** — Build causal understanding
-- **`experiment()`** — Test hypotheses with evidence
-- **`act()`** — Take informed action
-- **`verify()`** — Prove actions worked
-- **`learn()`** — Encode knowledge for reuse
-
-## Five Flagship Features
-
-> The terminal transcripts below are **illustrative** (shortened, example IDs and numbers). Run `loop demo` to see the real output. Commands are shown as `loop ...`; see [Running the CLI](#running-the-cli) for how to invoke it from a source checkout.
-
-### 1. 📊 Observability Git
-
-**Version production state like code.**
+## 2-minute setup
 
 ```bash
-$ loop diff snap-1700000000000 snap-1700000600000
-
-Deployment:
-  version: 816 → 817
-
-Dependencies:
-  + redis@4.6.7
-
-Feature Flags:
-  ~ experimental_cache: false → true
-
-Metrics:
-  latency.p99: 200ms → 2000ms (+1800ms)
-  throughput: 1000 → 850 rps (-150)
+git clone https://github.com/sahanaa0420/obsurve.git && cd obsurve
+npm ci && npm run build
+OBSURVE_TOKEN=change-me node packages/cli/dist/index.js serve   # OTLP/HTTP on :4318, UI + API on :8080
 ```
 
-Snapshot runtime behavior as "production commits." `loop snapshot create` derives latency p50/p95/p99, error rate, availability and throughput from the spans you have ingested, CPU/memory from ingested `*cpu*`/`*memory*` utilization metrics, and models from ingested agent traces (all zero if nothing was ingested). Dependencies and feature flags are not collected yet. `loop diff` compares two snapshots.
+Point your service at it and tag each build with a version:
 
-### 2. 🧬 Incident Genome
-
-**Match incidents by structural similarity, not keywords.**
-
-```bash
-$ loop incident:match INC-2024-001
-
-🧬 Structural Match:
-   Resembles Incident #812 (2024-09-15) — 91% similarity
-   Pattern: cache_miss_storm
-
-Causal Chain:
-   deployment_change → cache_config_error → cache_miss_spike → 
-   db_query_increase → pool_saturation → latency_spike → slo_violation
-```
-
-Convert incidents into causal graphs and fingerprint their structure. When a new anomaly appears, obsurve tells you: "This looks 91% like Incident #812" with evidence.
-
-### 3. 🤔 Hypothesis Tournament
-
-**Multiple agents compete with evidence. No claim without receipts.**
-
-```bash
-# shown by `loop demo` (there is no standalone `loop hypothesis` command yet)
-✅ WINNER: Cache configuration error
-   Agent: CacheHypothesizer
-   Confidence: 85%
-   Evidence:
-     → config/cache.yaml changed in deployment 817
-     → cache.miss_rate: 5% → 89% (spike)
-     → cache.hit_rate: 95% → 11% (drop)
-
-⚠️  Runner-up: Database pool saturation
-   Agent: ResourceHypothesizer
-   Confidence: 75%
-   Note: Likely consequence, not root cause
-
-❌ Rejected: Model inference slowdown
-   Reason: Insufficient evidence
-```
-
-Multiple hypothesis agents (deterministic by default, LLM-optional) propose causes with confidence scores. Each must link to supporting evidence or is labeled **UNVERIFIED HYPOTHESIS**. A judge picks the winner based on evidence quality.
-
-### 4. 🤖 Agent Flight Recorder + Loop Detector
-
-**Make AI agents observable. Detect wasted tokens and money.**
-
-```bash
-$ loop agent:analyze TRACE-2024-001
-
-🤖 Agent Flight Recorder:
-   Goal: Investigate cache miss spike
-   Model: gpt-4
-   Total tokens: 28,400
-   Wasted tokens: 23,800 (84%)
-   Total cost: $0.852
-   Wasted cost: $0.714 (84%)
-
-⚠️  LOOP DETECTED: Retrieval Loop
-   Description: Same retrieval query executed 7 times
-   Query: "cache.miss_rate"
-   Wasted: 23,800 tokens, $0.71
-
-💡 Recommendation: Implement retrieval caching
-```
-
-Record AI agent executions (goal/model/retrieval/tool calls) from OpenTelemetry GenAI-style spans. Detect agentic loops:
-- Repeated tool calls with identical inputs
-- Repeated identical retrieval queries
-- Retry loops (the same span repeated 3+ times back to back)
-- Context explosion
-
-Save money. Debug failures.
-
-### 5. 🛡️ Cardinality Firewall
-
-**Inspect telemetry before storage. Prevent disasters.**
-
-```bash
-$ loop firewall:analyze
-
-🛡️  Cardinality Firewall Report:
-
-🚨 CRITICAL: High cardinality detected: 10,000 unique values
-   Metric: http.request.duration
-   Attribute: session_id
-   → Remove "session_id" from metrics or use bucketing
-
-🚨 CRITICAL: Potential PII detected in attribute values
-   Metric: cache.operations
-   Attribute: user_email
-   → Redact or remove PII from "user_email"
-
-📈 Projection:
-   Current series: 2,400
-   Projected series: 24,000 (+900%)
-   Cost impact: $2.14/month → $21.40/month
-```
-
-Analyze ingested metrics and log attributes for series explosion and likely PII (emails, IPs, UUIDs, and attributes named like `user`/`session`/`email`/`ip`), and apply stored policies (`drop`, `sample`, `redact`) to metric and log attributes at ingest time, before they are written to the database. Prevent:
-- The "$100K telemetry bill" incident
-- The "we leaked customer emails in metrics" incident
-
-## Quick Start
-
-### From Source (tested path)
-
-Requires Node.js >= 18 (CI uses 20).
-
-```bash
-git clone https://github.com/sahanaa0420/obsurve.git
-cd obsurve
-npm install
-npm run build
-
-npm run demo        # synthetic scenario, writes to ~/.obsurve/data.db (or $OBSURVE_DB_PATH)
-npm test            # unit tests (core: jest, web: vitest)
-npm run e2e         # full end-to-end check: bash scripts/e2e.sh (uses a temp DB and free ports)
-
-# Terminal 1: OTLP receiver (:4318) + API (:8080)
-node packages/cli/dist/index.js serve
-# Terminal 2: web UI (:4173), proxies /api to the API above
-node packages/cli/dist/index.js ui
-```
-
-### Running the CLI
-
-The `loop` binary is `packages/cli/dist/index.js` (the workspace bin is not linked into `node_modules/.bin`, so `npx loop` does not work). Use any of:
-
-```bash
-node packages/cli/dist/index.js <command>     # from the repo root, or with an absolute path from any directory
-npm run loop -- <command>                     # from the repo root
-alias loop="node $PWD/packages/cli/dist/index.js"
-```
-
-### Docker
-
-`Dockerfile` / `docker-compose.yml` run `loop serve` and expose 4318 (OTLP), 8080 (API) and 4173 (UI). The UI is started separately with `docker exec obsurve node packages/cli/dist/index.js ui`. The Docker setup is not exercised by CI or `scripts/e2e.sh`.
-
-## New in v0.1
-
-### 🎨 Web Timeline UI
-
-A React dashboard (built into `packages/web/dist` by `npm run build`) served by `loop ui`:
-
-```bash
-loop serve            # API + OTLP receiver (the UI reads its data from here)
-loop ui               # http://localhost:4173, works from any directory
-loop ui --port 5000 --api-url http://localhost:9090
-```
-
-`loop ui` serves the built static files and proxies `/api/*` to the API server (default `http://localhost:8080`, override with `--api-url` or `OBSURVE_API_URL`). It exits with an error if the web package has not been built. Port can also be set with `OBSURVE_UI_PORT`.
-
-- **Timeline page**: Production snapshots
-- **Incidents page**: Causal chain of the selected incident
-- **Agent Traces page**: Agent traces with detected loops and wasted tokens/cost
-- **Firewall page**: Cardinality warnings and PII detection for ingested metrics and logs
-
-### 🔌 OTLP Receiver
-
-```bash
-loop serve                                   # OTLP/HTTP on :4318, API on :8080
-loop serve --otlp-port 14318 --api-port 18080   # or OBSURVE_OTLP_PORT / OBSURVE_API_PORT
-```
-
-`loop serve` shuts down cleanly (closes both servers and the database) on SIGINT/SIGTERM.
-
-Supports OTLP/HTTP on `/v1/traces`, `/v1/metrics` and `/v1/logs`:
-- **Encodings**: `application/json` and `application/x-protobuf` (decoded with the official `opentelemetry-proto` v1.5.0 schema vendored in `packages/core/proto`); request bodies may be gzip-compressed (`Content-Encoding: gzip`). Not supported: gRPC (port 4317).
-- **Traces**: all spans are stored as signals. Traces carrying `gen_ai.*` attributes also become agent traces (spans from several requests of one trace are merged); tokens are summed from `gen_ai.usage.input_tokens`/`output_tokens`, loops and wasted tokens are computed at ingest, and cost is a rough estimate (flat per-token rates, not provider pricing). Span type comes from `gen_ai.operation.name` or the leading word of the span name (`invoke_agent`, `execute_tool`, `retrieval`, ...).
-- **Metrics**: gauge, sum, histogram, exponential histogram and summary data points are stored one signal per point and fed to the cardinality firewall.
-- **Logs**: stored with severity, body and attributes; attributes are fed to the firewall (the log body is not scanned for PII).
-- int64 values are converted to JS numbers (precision is lost above 2^53).
-- Malformed or undecodable bodies get HTTP 400.
-
-Configure your app (exporters append `/v1/traces` etc. to the endpoint):
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf   # or http/json
+export OTEL_RESOURCE_ATTRIBUTES=service.version=2026.12.03-1
 ```
 
-### 📝 Additional CLI Commands
+(With `OBSURVE_TOKEN` set, also send `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20change-me`.) Want to see it first? `node packages/cli/dist/index.js demo` replays synthetic traffic through the real pipeline. See [docs/quickstart.md](docs/quickstart.md) for a service of your own.
 
-```bash
-loop snapshot create        # snapshot derived from stored signals (see Observability Git)
-loop snapshot list
-loop log                    # production timeline (snapshots)
+## What happens on a deploy
 
-loop firewall:analyze       # cardinality + PII report over stored metrics/logs
-loop firewall:policy list
-loop firewall:policy add policy.json   # exits non-zero if the file is missing/invalid
+obsurve notices a new `service.version` on a service, picks a baseline (the busiest version in the hour before it appeared), and compares each endpoint of the new version against it. If the change is real and large enough, you get an incident. This is the output of `loop demo --no-serve`, trimmed (checkout 816 to 817, then a fix in 818):
+
+```
+INC-0001  [critical]  checkout: POST /checkout slower since 817 (p95 153ms → 1.22s)
+status: fixed
+fixed in 818 (p95 148ms)
+confirmed cause: redis GET cart
+confirmed cause: SELECT carts
+
+checkout · POST /checkout · 816 → 817
+p95 153ms → 1.22s · p50 116ms → 926ms · errors 0.00% → 0.00%
+600 requests on 817 vs 600 on 816
+
+Where the time went (+823ms per request)
+  + 618ms  redis GET cart  new in 817: 1.0× per request, 618ms per call
+           in 100% of slow requests, 0% of fast ones
+  + 205ms  SELECT carts  called 1.0× → 6.0× per request; each call 41ms → 41ms
+           in 100% of slow requests, 0% of fast ones
+  Explained 823ms of 823ms
+
+Ruled out
+  ✗ SELECT carts got slower: each call takes 41ms vs 41ms; only the number of calls changed (1.0× → 6.0×)
+  ✗ More traffic: 10 vs 10 requests/min
+  ✗ Errors or timeouts: error rate 0.00% vs 0.00%
+
+What changed between 816 and 817
+  flag experimental_cache: off → on
+
+Notes
+  Demo note: disabled experimental_cache (it pointed at an unreachable Redis)
 ```
 
-A policy file looks like:
+The demo then opens a second incident (inventory 41 to 42) and links it to the first as a similar one, with the note you left on it. The traffic is synthetic; everything printed is computed from it. A webhook (`OBSURVE_WEBHOOK_URL`) fires when an incident opens and when it is verified.
 
-```json
-{ "name": "redact-pii", "condition": { "type": "pii" }, "action": { "type": "redact" } }
+## How it decides
+
+- **Is it a regression?** Per endpoint, the new version is compared with the baseline on requests, with at least 50 on each side (the most recent 2,000 are used). Latency counts as regressed when the median rose by at least 20% and 5 ms and the difference is statistically significant (Mann-Whitney, p < 0.001), or when at least 10% of requests now land above the baseline's p95 and p95 itself rose by at least 20% and 5 ms (a tail test that must pass both a binomial and a two-proportion test, plus Mann-Whitney p < 0.01). Errors count when the error rate rose by at least 1 percentage point and the difference is significant. Nothing fires on small samples.
+- **Where did the time go?** Each trace is reduced to its critical path: the chain of spans the request was actually waiting on. Parallel calls count only for the one that finished last, and time inside a span but not in its children is that span's self time. Per operation, obsurve compares how often it runs, how long each call takes and how much critical-path time it adds, and reports the added milliseconds and share of the total change. A cause has to appear far more in slow requests than in fast ones; claims that fail this are listed under "Ruled out".
+- **What else changed?** Differences in resource attributes and feature-flag span events between the two versions are listed next to the cause.
+- **Deploys are watched for 24 hours** after a version first appears. Severity: p95 3x or error rate +10 points is critical, 2x or +5 points is high, otherwise medium.
+
+## Verify and learn
+
+An open incident is checked once the bad version has stopped serving that endpoint, meaning it is absent from the endpoint's newest 200 requests, and at least 50 newer requests exist. Those requests are compared with the incident's frozen baseline. If they are back within 10% of the baseline p95 (and errors are not up), the incident is marked `fixed`, or `rolled_back` if the baseline version is the one serving again, and the operations that caused it are confirmed gone. If a later version is still regressed, the incident stays open with a "still regressed in <version>" note. Each incident gets a fingerprint of its causes, so when a new one resembles an old one you see the old one, how it was fixed and any note a human left with `loop incident:note`.
+
+## Honest limits
+
+- It needs `service.version` on every service you want watched. Without it, no deploys and no incidents (`loop why <service> --baseline X --candidate Y` still works on explicit versions).
+- It assumes head sampling (or no sampling). Tail-sampled traces keep slow or failing requests on purpose, which biases rates and percentiles.
+- One instance handles roughly 1,000 spans per second.
+- Spans that arrive after the settle time (`OBSURVE_SETTLE_MS`, 20 s) are not counted.
+- Time spent inside one function with no child spans shows up as that span's self time; obsurve does not profile code.
+- Comparison is at the operation level (spans), not per user, per tenant or per line of code.
+- The agent-waste feature prices only models in its dated pricing table; other models show cost unknown.
+
+## Security
+
+- Set `OBSURVE_TOKEN` and every OTLP and API request must carry it: `Authorization: Bearer <token>`, or HTTP Basic with any user name and the token as the password (for the browser). The `loop` client reads `OBSURVE_TOKEN` as well.
+- `serve` binds to `127.0.0.1` by default. `--host 0.0.0.0` (or `OBSURVE_HOST`) exposes it; do that only with a token set.
+- The token and Basic credentials travel in the clear over HTTP. Put a TLS reverse proxy in front before exposing the server beyond localhost.
+- Span names, attributes and service names are treated as untrusted input. Webhooks to Slack-style URLs get a short text; any other webhook receives an incident summary and a link, never raw samples or span attributes (they can hold SQL and URLs).
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OBSURVE_DB_PATH` | `~/.obsurve/data.db` | SQLite file |
+| `OBSURVE_TOKEN` | unset | Require this token on OTLP and API requests |
+| `OBSURVE_URL` | `http://localhost:8080` | Server the `loop` client talks to |
+| `OBSURVE_WEBHOOK_URL` | unset | POST when an incident opens or is verified (`hooks.slack.com` gets `{ text }`) |
+| `OBSURVE_PUBLIC_URL` | unset | Base URL used for links in webhooks |
+| `OBSURVE_RETENTION_DAYS` | 14 | Keep requests and signals this long |
+| `OBSURVE_SPAN_RETENTION_HOURS` | 48 | Keep raw spans this long |
+| `OBSURVE_SETTLE_MS` | 20000 | Wait this long after a request before it is analysed |
+| `OBSURVE_WATCH_INTERVAL_MS` | 30000 | How often the watcher checks deploys |
+| `OBSURVE_MIN_REQUESTS` | 50 | Minimum requests per side to judge an endpoint |
+| `OBSURVE_OTLP_PORT` | 4318 | OTLP/HTTP receiver port |
+| `OBSURVE_API_PORT` | 8080 | UI and API port |
+| `OBSURVE_HOST` | `127.0.0.1` | Bind address |
+| `OBSURVE_PRICING` | built-in table | Path to a pricing table for agent-waste cost |
+
+## Also included
+
+- **Agent waste.** For GenAI traces (`gen_ai.*` attributes) it finds retry and retrieval loops and counts the tokens they wasted, priced per model from a dated table. `loop agent:analyze <trace-id>`.
+- **Telemetry firewall.** Reports high-cardinality metric attributes and PII-looking values, and can drop or redact at ingest through policies. `loop firewall:analyze`, `loop firewall:policy list|add <file>`.
+
+Both read the local database directly.
+
+## CLI
+
 ```
-
-`condition.type`: `cardinality` (with optional `threshold`) | `pii` | `cost` | `pattern`; `action.type`: `drop` | `sample` (with `rate` 0..1) | `redact` | `alert`. Policies are stored in the database and applied by `loop serve` to every metric/log attribute set it ingests afterwards. Currently only the `cardinality` and `pii` conditions and the `drop`, `sample` and `redact` actions have an effect (`cost`/`pattern`/`alert` are accepted but do nothing).
-
-## Installation
-
-This project is currently available from source only (see [Quick Start](#quick-start)). The package is not published to npm.
-
-### Run the Demo
-
-```bash
-npm run demo        # or: node packages/cli/dist/index.js demo
-```
-
-This runs a synthetic scenario: a checkout latency incident caused by deployment 817, plus a looping agent trace, and stores the results in the database.
-
-### Real Usage
-
-```bash
-# Snapshots (IDs look like snap-<unix ms>)
-loop snapshot create
-loop snapshot list
-loop diff snap-1700000000000 snap-1700000600000
-
-# Incidents (the demo creates INC-DEMO-001)
-loop incident:analyze INC-DEMO-001
-loop incident:match INC-DEMO-001
-
-# Agent traces (use a trace id shown in the UI / GET /api/traces)
+loop serve [--otlp-port --api-port --host --db]   run receiver, API, UI and watcher
+loop demo [--no-serve] [--api-port] [--db]        replay synthetic traffic and print two incidents
+loop status                                       services, deploy verdicts, recent incidents
+loop why <INC-id | service> [--endpoint --env --baseline --candidate --since]
+loop incidents                                    list incidents
+loop incident:note <id> <text>                    add a note
+loop deploys [service]                            deploys and their verdicts
 loop agent:analyze <trace-id>
-
-# Telemetry cardinality
 loop firewall:analyze
+loop firewall:policy list|add <file>
 ```
 
-Data location: `$OBSURVE_DB_PATH`, default `~/.obsurve/data.db`.
+`status`, `why`, `incidents`, `incident:note` and `deploys` talk to a running server (`--server` / `OBSURVE_URL`, `--token` / `OBSURVE_TOKEN`). Run the CLI as `node packages/cli/dist/index.js` or `npm run loop --`.
 
-### Testing
+## Docker
 
 ```bash
-npm test                                  # turbo: core (jest) + web (vitest)
-cd packages/core && npx jest --runInBand --detectOpenHandles
-npm run e2e                               # bash scripts/e2e.sh
+OBSURVE_TOKEN=change-me docker compose up --build
 ```
 
-Protobuf tests and `scripts/e2e.sh` build their payloads with the official OpenTelemetry SDK and `@opentelemetry/otlp-transformer` serializers (`packages/core/test-support/otlp-fixtures.js`), not with obsurve's own schema. Core tests bind ephemeral ports (port 0) and use temporary or in-memory databases.
+Ports 4318 and 8080, data in the `obsurve-data` volume. CI does not build the image, so the Dockerfile is unexercised there.
 
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                         CLI / UI                            │
-└─────────────────────────────────────────────────────────────┘
-                            │
-                            ▼
-┌─────────────────────────────────────────────────────────────┐
-│                      Loop Engine                            │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐   │
-│  │ Signals  │→ │Intelligence│→ │Experiments│→ │  Actions │   │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘   │
-│       ↑              │              │              │        │
-│       │              ▼              ▼              ▼        │
-│       │         ┌──────────────────────────────┐           │
-│       │         │   Learning & Knowledge       │           │
-│       └─────────┤        Storage               │           │
-│                 └──────────────────────────────┘           │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Modular core** with plugin SDK. Extend obsurve with custom:
-- Signal collectors
-- Hypothesis agents
-- Detectors
-- Actions
-
-```typescript
-// @obsurve/plugin-cache-detector
-export default definePlugin({
-  name: 'cache-detector',
-  signals: ['metrics', 'logs'],
-  detectors: [cacheAnomalyDetector],
-  hypothesizers: [cacheHypothesizer],
-  actions: [flushCacheAction]
-});
-```
-
-## Roadmap: The Full Vision
-
-### ✅ Phase 1: v0 (Current)
-- [x] Observability Git
-- [x] Incident Genome
-- [x] Hypothesis Tournament
-- [x] Agent Flight Recorder + Loop Detector
-- [x] Cardinality Firewall
-
-### 🚧 Phase 2: Advanced Loop Engineering
-- [ ] **Production Time Machine** — Replay production traffic against old versions
-- [ ] **Counterfactual Debugger** — "What if we hadn't deployed v817?"
-- [ ] **Shadow Reality** — Run experiments in parallel universe
-- [ ] **Self-Healing With Proof** — Auto-remediate + verify it worked
-- [ ] **Telemetry Economics** — Cost-aware sampling, ROI analysis
-- [ ] **Architecture Drift Detection** — Detect when deployed system diverges from design
-- [ ] **Prompt Regression Observatory** — Track LLM prompt performance over time
-- [ ] **SLO Autogenesis** — Generate SLOs from observed behavior
-- [ ] **Reliability Knowledge Graph** — Encode operational knowledge as graph
-- [ ] **Software Nervous System** — Full closed-loop autonomy
-
-### 🎯 Phase 3: Enterprise
-- [ ] Multi-tenant
-- [ ] SSO, RBAC
-- [ ] Compliance (SOC2, GDPR)
-- [ ] Enterprise integrations (PagerDuty, Jira, Slack)
-- [ ] Hosted offering
-
-## OpenTelemetry Integration
-
-obsurve is built on **OpenTelemetry** and aligns with the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/):
-
-Agent span types recognised: `invoke_agent`, `invoke_workflow`, `plan`, `retrieval`, `memory`, `execute_tool` (from `gen_ai.operation.name` or the span name).
-
-OTLP/HTTP ingestion (JSON and protobuf) works with standard OpenTelemetry exporters; gRPC is not supported.
-
-## Why obsurve?
-
-### For Developers
-- Debug production faster
-- Understand what changed
-- Learn from past incidents
-- Optimize AI agent costs
-
-### For SREs
-- Structural incident matching
-- Evidence-based root cause analysis
-- Prevent telemetry explosions
-- Cost control
-
-### For AI Engineers
-- Observe agent behavior
-- Detect and fix loops
-- Track token/cost waste
-- Improve agent efficiency
-
-## Contributing
-
-obsurve is **open source** and welcomes contributions!
+## Development
 
 ```bash
-# Clone the repo
-git clone https://github.com/sahanaa0420/obsurve.git
-cd obsurve
-
-# Install dependencies
-npm install
-
-# Build
+npm ci
 npm run build
-
-# Run tests
-npm test
-
-# Run demo
+npm test            # core (jest) and web (vitest)
+npm run e2e         # real processes, official OpenTelemetry SDK protobuf payloads
 npm run demo
 ```
 
-### Project Structure
+`packages/core` is the engine (receiver, storage, analysis, watcher, API), `packages/cli` the `loop` command, `packages/web` the UI. See [CONTRIBUTING.md](CONTRIBUTING.md). Design: [docs/superpowers/specs/2026-12-02-regression-detective-design.md](docs/superpowers/specs/2026-12-02-regression-detective-design.md); [docs/roadmap.md](docs/roadmap.md).
 
-```
-packages/
-  core/           # Core engine, OTLP receiver, API, storage, vendored OTLP protos
-  cli/            # `loop` CLI
-  web/            # Web UI (React + Vite)
-  plugins/        # Built-in plugins (cache-detector)
-  demo/           # Demo scenario
-scripts/e2e.sh    # End-to-end validation
-```
-
-## License
-
-MIT License - see [LICENSE](LICENSE)
-
-## Philosophy
-
-**Observability isn't about storing telemetry. It's about systems understanding themselves.**
-
-Traditional observability treats telemetry as data to be stored and queried by humans. Loop Engineering treats telemetry as **feedback** — systems observe their own behavior, reason about it, form hypotheses, test them, learn, and improve.
-
-The future of software is **self-aware systems** that learn from experience.
-
-obsurve is the first step.
-
----
-
-<div align="center">
-
-**[Documentation](docs/) • [Roadmap](docs/roadmap.md) • [Contributing](CONTRIBUTING.md)**
-
-Built with ❤️ by the obsurve team
-
-</div>
+MIT

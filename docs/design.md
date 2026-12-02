@@ -1,3 +1,5 @@
+> Historical: the original v0 vision. Current design: docs/superpowers/specs/2026-12-02-regression-detective-design.md
+
 > **Note:** this document describes the design vision. Some commands shown here (e.g. `loop init`, `loop hypothesis run`) are not implemented yet; see the README for the commands that exist today.
 
 # obsurve Design Document

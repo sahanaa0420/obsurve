@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   obsurve:
     build: .
@@ -7,13 +5,14 @@ services:
     ports:
       - "4318:4318"
       - "8080:8080"
-      - "4173:4173"
     volumes:
       - obsurve-data:/data
     environment:
-      - NODE_ENV=production
       - OBSURVE_DB_PATH=/data/obsurve.db
+      # Required in practice: the server listens on 0.0.0.0 inside the container.
+      - OBSURVE_TOKEN=${OBSURVE_TOKEN:-}
+      - OBSURVE_WEBHOOK_URL=${OBSURVE_WEBHOOK_URL:-}
+      - OBSURVE_PUBLIC_URL=${OBSURVE_PUBLIC_URL:-}
 
 volumes:
   obsurve-data:
-    driver: local

@@ -1,12 +1,12 @@
 # Contributing to obsurve
 
-Thank you for your interest in contributing to obsurve! We're building a new category of observability: **Loop Engineering**.
+Thank you for your interest in contributing to obsurve! obsurve finds the operation behind a deploy regression.
 
 ## Getting Started
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 20+
 - npm 10+
 
 ### Setup
@@ -23,11 +23,10 @@ npm test
 
 ```
 packages/
-  core/           # Core engine (signals, intelligence, learning)
-  cli/            # CLI tool
-  sdk/            # Plugin SDK (coming soon)
-  plugins/        # Built-in plugins (coming soon)
-  demo/           # Demo scenario
+  core/           # receiver, storage, analysis, watcher, API (CommonJS, jest)
+  cli/            # the `loop` command (ESM, commander)
+  web/            # UI served by `loop serve` (React/Vite, vitest)
+scripts/e2e.sh    # end-to-end run against real processes
 ```
 
 ## Development Workflow
@@ -37,7 +36,7 @@ packages/
 3. **Make changes** and add tests
 4. **Run tests**: `npm test`
 5. **Build**: `npm run build`
-6. **Run demo**: `npm run demo` to verify everything works
+6. **Run end to end**: `npm run e2e` (and `npm run demo` to see the output)
 7. **Commit**: Use clear, descriptive commit messages
 8. **Push** and create a **Pull Request**
 
@@ -56,34 +55,7 @@ packages/
 
 ## Adding Features
 
-### New Hypothesis Agent
-
-Create a new agent in `packages/core/src/hypothesis.ts`:
-
-```typescript
-export class MyHypothesizer implements HypothesisAgent {
-  name = 'MyHypothesizer';
-
-  async analyze(context: Context): Promise<Hypothesis[]> {
-    // Your logic here
-  }
-}
-```
-
-### New Detector
-
-Add detectors in the appropriate module or as a plugin.
-
-## Writing Plugins (Coming Soon)
-
-```typescript
-export default definePlugin({
-  name: 'my-plugin',
-  signals: ['metrics'],
-  detectors: [myDetector],
-  hypothesizers: [myHypothesizer],
-});
-```
+Detection constants and the rules for what counts as a regression live in the [design spec](docs/superpowers/specs/2026-12-02-regression-detective-design.md). Changes to thresholds or tests need a test that fails without them. Span names, attributes and versions are untrusted input: key records by them with a `Map` or `Object.create(null)`, and keep trace walks iterative or depth-capped.
 
 ## Documentation
 
@@ -100,6 +72,6 @@ export default definePlugin({
 
 ## Questions?
 
-Open an issue or join our Discord (coming soon).
+Open an issue.
 
-Thank you for contributing to the future of observability! 🚀
+Thank you for contributing.
