@@ -1,18 +1,12 @@
 import { IncidentGenome } from '../genome';
 import { Incident, CausalNode } from '../types';
+import { makeIncident } from './helpers/incident';
 
 describe('IncidentGenome', () => {
   const genome = new IncidentGenome();
 
-  const createIncident = (id: string, chain: CausalNode[]): Incident => ({
-    id,
-    title: `Incident ${id}`,
-    timestamp: Date.now(),
-    severity: 'high',
-    fingerprint: genome.generateFingerprint(chain),
-    causalChain: chain,
-    hypotheses: [],
-  });
+  const createIncident = (id: string, chain: CausalNode[]): Incident =>
+    makeIncident({ id, causalChain: chain, fingerprint: genome.generateFingerprint(chain) });
 
   const chainA: CausalNode[] = [
     { id: '1', type: 'deployment', description: 'Deploy', children: ['2'], evidence: [] },

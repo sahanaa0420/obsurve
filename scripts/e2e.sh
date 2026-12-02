@@ -120,17 +120,6 @@ step "2. CLI basics (cwd is not the repo)"
 cd "$WORK"
 $LOOP --version | grep -qx "0.1.0" || fail "loop --version"
 ok "loop --version"
-$LOOP demo >"$WORK/demo.log" 2>&1 || { tail -20 "$WORK/demo.log"; fail "loop demo"; }
-[ -f "$OBSURVE_DB_PATH" ] || fail "demo did not create DB at $OBSURVE_DB_PATH"
-ok "demo ran and persisted DB"
-
-$LOOP snapshot create >"$WORK/snap1.log" || fail "snapshot create"
-SNAP_A="$(grep -o 'snap-[0-9]*' "$WORK/snap1.log" | head -1)"
-[ -n "$SNAP_A" ] || fail "snapshot create did not print an id"
-$LOOP snapshot list | grep -q "$SNAP_A" || fail "snapshot list does not show $SNAP_A"
-$LOOP log | grep -q "$SNAP_A" || fail "log does not show $SNAP_A"
-ok "snapshot create/list/log ($SNAP_A)"
-expect_fail "unknown snapshot action exits non-zero" $LOOP snapshot bogus
 
 step "3. start loop serve on non-default ports"
 $LOOP serve --otlp-port "$OTLP_PORT" --api-port "$API_PORT" >"$WORK/serve.log" 2>&1 &
@@ -212,27 +201,7 @@ $LOOP firewall:analyze >"$WORK/fw.out" || fail "firewall:analyze"
 grep -q "http.requests" "$WORK/fw.out" && grep -q "PII" "$WORK/fw.out" || { cat "$WORK/fw.out"; fail "firewall:analyze output lacks ingested metric / PII warning"; }
 ok "firewall:analyze shows ingested metrics and PII"
 
-step "8. snapshot metrics derive from stored signals"
-sleep 0.01
-$LOOP snapshot create >"$WORK/snap2.log" || fail "snapshot create (2)"
-SNAP_B="$(grep -o 'snap-[0-9]*' "$WORK/snap2.log" | head -1)"
-[ -n "$SNAP_B" ] && [ "$SNAP_B" != "$SNAP_A" ] || fail "second snapshot id ($SNAP_B) not distinct"
-curl -fsS "$API/api/snapshots" >"$WORK/snaps.json" || fail "GET /api/snapshots"
-assert_json "$WORK/snaps.json" "(a => b => a && b && a.metrics.latency.p99 === 0 && b.metrics.latency.p99 > 0 && b.metrics.errorRate > 0 && b.metrics.throughput > 0)(d.find(s => s.id === '$SNAP_A'))(d.find(s => s.id === '$SNAP_B'))" "snapshot after ingest has non-zero latency/errorRate/throughput; before ingest it did not"
-assert_json "$WORK/snaps.json" "d.find(s => s.id === '$SNAP_B').models.some(m => m.name === 'gpt-4')" "snapshot lists model from ingested traces"
-$LOOP diff "$SNAP_A" "$SNAP_B" >/dev/null || fail "diff $SNAP_A $SNAP_B"
-ok "diff works"
-expect_fail "diff with unknown snapshot exits non-zero" $LOOP diff "$SNAP_A" snap-missing
-
-step "9. incident commands (demo data)"
-curl -fsS "$API/api/incidents" >"$WORK/incidents.json" || fail "GET /api/incidents"
-assert_json "$WORK/incidents.json" "d.length > 0" "demo incidents present"
-INC_ID="$(node -p 'require(process.argv[1])[0].id' "$WORK/incidents.json")"
-$LOOP incident:analyze "$INC_ID" >/dev/null || fail "incident:analyze"
-$LOOP incident:match "$INC_ID" >/dev/null || fail "incident:match"
-ok "incident:analyze / incident:match ($INC_ID)"
-
-step "10. firewall policies"
+step "8. firewall policies"
 expect_fail "policy add without a file fails" $LOOP firewall:policy add
 expect_fail "policy add with missing file fails" $LOOP firewall:policy add "$WORK/does-not-exist.json"
 echo '{not json' >"$WORK/bad.json"
@@ -261,7 +230,7 @@ node -e '
   || fail "redact policy was not applied at ingest"
 ok "redact policy applied at ingest (no raw email stored, [REDACTED] present)"
 
-step "11. loop ui from a different cwd serves the built UI and proxies /api"
+step "9. loop ui from a different cwd serves the built UI and proxies /api"
 mkdir -p "$WORK/elsewhere" && cd "$WORK/elsewhere"
 $LOOP ui --port "$UI_PORT" --api-url "$API" >"$WORK/ui.log" 2>&1 &
 UI_PID=$!
@@ -286,7 +255,7 @@ ok "loop ui exits 0 on SIGINT"
 expect_fail "loop ui fails when its port is taken" $LOOP ui --port "$API_PORT"
 cd "$WORK"
 
-step "12. graceful shutdown of loop serve"
+step "10. graceful shutdown of loop serve"
 kill -TERM "$SERVE_PID"; wait_exit "$SERVE_PID" "loop serve on SIGTERM"
 [ "$(cat "$WORK/last-exit")" = "0" ] || fail "loop serve exited $(cat "$WORK/last-exit") on SIGTERM"
 SERVE_PID=""

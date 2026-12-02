@@ -1,5 +1,6 @@
 import { Storage } from '../storage';
-import { ProductionSnapshot, Incident, Hypothesis, AgentTrace, CardinalityReport, Policy, Signal } from '../types';
+import { AgentTrace, Policy, Signal } from '../types';
+import { makeIncident } from './helpers/incident';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { unlinkSync } from 'fs';
@@ -23,92 +24,9 @@ describe('Storage', () => {
     }
   });
 
-  describe('Snapshot Management', () => {
-    const createSnapshot = (id: string): ProductionSnapshot => ({
-      id,
-      commitHash: `commit-${id}`,
-      timestamp: Date.now(),
-      deployment: {
-        version: '1.0.0',
-        commit: `commit-${id}`,
-        environment: 'prod',
-      },
-      dependencies: [
-        { name: 'express', version: '4.18.0' },
-      ],
-      models: [],
-      featureFlags: [],
-      metrics: {
-        latency: { p50: 100, p95: 200, p99: 300 },
-        errorRate: 0.01,
-        throughput: 1000,
-        availability: 0.999,
-      },
-      resources: {
-        cpu: 0.5,
-        memory: 0.6,
-      },
-    });
-
-    it('should save and retrieve a snapshot', () => {
-      const snapshot = createSnapshot('snap-1');
-      storage.saveSnapshot(snapshot);
-
-      const retrieved = storage.getSnapshot('snap-1');
-      expect(retrieved).toBeDefined();
-      expect(retrieved?.id).toBe('snap-1');
-      expect(retrieved?.commitHash).toBe('commit-snap-1');
-    });
-
-    it('should return null for non-existent snapshot', () => {
-      const retrieved = storage.getSnapshot('non-existent');
-      expect(retrieved).toBeNull();
-    });
-
-    it('should list snapshots in descending order', () => {
-      const snap1 = createSnapshot('snap-1');
-      snap1.timestamp = Date.now() - 2000;
-      const snap2 = createSnapshot('snap-2');
-      snap2.timestamp = Date.now() - 1000;
-      const snap3 = createSnapshot('snap-3');
-      snap3.timestamp = Date.now();
-
-      storage.saveSnapshot(snap1);
-      storage.saveSnapshot(snap2);
-      storage.saveSnapshot(snap3);
-
-      const snapshots = storage.listSnapshots();
-      expect(snapshots).toHaveLength(3);
-      expect(snapshots[0].id).toBe('snap-3');
-      expect(snapshots[1].id).toBe('snap-2');
-      expect(snapshots[2].id).toBe('snap-1');
-    });
-
-    it('should respect limit when listing snapshots', () => {
-      for (let i = 0; i < 10; i++) {
-        storage.saveSnapshot(createSnapshot(`snap-${i}`));
-      }
-
-      const snapshots = storage.listSnapshots(5);
-      expect(snapshots).toHaveLength(5);
-    });
-  });
-
   describe('Incident Management', () => {
-    const createIncident = (id: string, fingerprint: string = 'fp-1'): Incident => ({
-      id,
-      title: `Incident ${id}`,
-      timestamp: Date.now(),
-      severity: 'high',
-      fingerprint,
-      causalChain: [
-        { id: '1', type: 'deployment', description: 'Deploy', children: [], evidence: [] },
-      ],
-      hypotheses: [],
-    });
-
     it('should save and retrieve an incident', () => {
-      const incident = createIncident('INC-1');
+      const incident = makeIncident({ id: 'INC-1' });
       storage.saveIncident(incident);
 
       const retrieved = storage.getIncident('INC-1');
@@ -122,26 +40,12 @@ describe('Storage', () => {
       expect(retrieved).toBeNull();
     });
 
-    it('should find similar incidents by fingerprint', () => {
-      const inc1 = createIncident('INC-1', 'fp-cache-miss');
-      const inc2 = createIncident('INC-2', 'fp-cache-miss');
-      const inc3 = createIncident('INC-3', 'fp-other');
-
-      storage.saveIncident(inc1);
-      storage.saveIncident(inc2);
-      storage.saveIncident(inc3);
-
-      const similar = storage.findSimilarIncidents('fp-cache-miss');
-      expect(similar).toHaveLength(2);
-      expect(similar.map(i => i.id).sort()).toEqual(['INC-1', 'INC-2']);
-    });
-
     it('should list incidents in descending order', () => {
-      const inc1 = createIncident('INC-1');
+      const inc1 = makeIncident({ id: 'INC-1' });
       inc1.timestamp = Date.now() - 2000;
-      const inc2 = createIncident('INC-2');
+      const inc2 = makeIncident({ id: 'INC-2' });
       inc2.timestamp = Date.now() - 1000;
-      const inc3 = createIncident('INC-3');
+      const inc3 = makeIncident({ id: 'INC-3' });
       inc3.timestamp = Date.now();
 
       storage.saveIncident(inc1);
@@ -153,48 +57,13 @@ describe('Storage', () => {
       expect(incidents[0].id).toBe('INC-3');
     });
 
-    it('should respect limit when finding similar incidents', () => {
-      for (let i = 0; i < 15; i++) {
-        storage.saveIncident(createIncident(`INC-${i}`, 'common-fp'));
-      }
+    it('skips old-format incidents when listing', () => {
+      storage.saveIncident(makeIncident({ id: 'INC-1' }));
+      storage['db']
+        .prepare('INSERT INTO incidents (id, title, timestamp, severity, fingerprint, data) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('INC-DEMO-001', 'old', 1, 'high', 'fp', '{"id":"INC-DEMO-001","causalChain":[]}');
 
-      const similar = storage.findSimilarIncidents('common-fp', 5);
-      expect(similar).toHaveLength(5);
-    });
-  });
-
-  describe('Hypothesis Management', () => {
-    const createHypothesis = (id: string): Hypothesis => ({
-      id,
-      agent: 'TestAgent',
-      claim: `Hypothesis ${id}`,
-      confidence: 0.85,
-      evidence: [],
-      verified: false,
-    });
-
-    it('should save hypothesis with incident association', () => {
-      // First create an incident
-      const incident: Incident = {
-        id: 'INC-1',
-        title: 'Test Incident',
-        timestamp: Date.now(),
-        severity: 'high',
-        fingerprint: 'test-fp',
-        causalChain: [],
-        hypotheses: [],
-      };
-      storage.saveIncident(incident);
-
-      const hypothesis = createHypothesis('hyp-1');
-      
-      expect(() => storage.saveHypothesis(hypothesis, 'INC-1')).not.toThrow();
-    });
-
-    it('should save hypothesis without incident association', () => {
-      const hypothesis = createHypothesis('hyp-2');
-
-      expect(() => storage.saveHypothesis(hypothesis)).not.toThrow();
+      expect(storage.listIncidents().map(i => i.id)).toEqual(['INC-1']);
     });
   });
 
@@ -249,34 +118,6 @@ describe('Storage', () => {
     });
   });
 
-  describe('Cardinality Report Management', () => {
-    const createReport = (): CardinalityReport => ({
-      timestamp: Date.now(),
-      metrics: [
-        {
-          name: 'http.request.duration',
-          currentSeries: 100,
-          attributes: [
-            {
-              name: 'method',
-              uniqueValues: 5,
-              type: 'low',
-              examples: ['GET', 'POST'],
-            },
-          ],
-        },
-      ],
-      warnings: [],
-      projections: [],
-    });
-
-    it('should save cardinality report', () => {
-      const report = createReport();
-
-      expect(() => storage.saveCardinalityReport(report)).not.toThrow();
-    });
-  });
-
   describe('Policy Management', () => {
     const createPolicy = (id: string): Policy => ({
       id,
@@ -315,35 +156,14 @@ describe('Storage', () => {
       tempDbPath = join(tmpdir(), `obsurve-test-${Date.now()}.db`);
 
       const storage1 = new Storage(tempDbPath);
-      const snapshot: ProductionSnapshot = {
-        id: 'snap-persist',
-        commitHash: 'commit-persist',
-        timestamp: Date.now(),
-        deployment: {
-          version: '1.0.0',
-          commit: 'commit-persist',
-          environment: 'prod',
-        },
-        dependencies: [],
-        models: [],
-        featureFlags: [],
-        metrics: {
-          latency: { p50: 100, p95: 200, p99: 300 },
-          errorRate: 0.01,
-          throughput: 1000,
-          availability: 0.999,
-        },
-        resources: { cpu: 0.5, memory: 0.6 },
-      };
-
-      storage1.saveSnapshot(snapshot);
+      storage1.saveIncident(makeIncident({ id: 'INC-persist' }));
       storage1.close();
 
       const storage2 = new Storage(tempDbPath);
-      const retrieved = storage2.getSnapshot('snap-persist');
+      const retrieved = storage2.getIncident('INC-persist');
 
       expect(retrieved).toBeDefined();
-      expect(retrieved?.id).toBe('snap-persist');
+      expect(retrieved?.id).toBe('INC-persist');
 
       storage2.close();
     });
@@ -357,12 +177,9 @@ describe('Storage', () => {
 
       const tableNames = tables.map(t => t.name);
 
-      expect(tableNames).toContain('snapshots');
       expect(tableNames).toContain('incidents');
-      expect(tableNames).toContain('hypotheses');
       expect(tableNames).toContain('agent_traces');
       expect(tableNames).toContain('signals');
-      expect(tableNames).toContain('cardinality_reports');
       expect(tableNames).toContain('policies');
     });
 
@@ -373,7 +190,6 @@ describe('Storage', () => {
 
       const indexNames = indexes.map(i => i.name);
 
-      expect(indexNames).toContain('idx_snapshots_timestamp');
       expect(indexNames).toContain('idx_incidents_timestamp');
       expect(indexNames).toContain('idx_incidents_fingerprint');
       expect(indexNames).toContain('idx_signals_timestamp');

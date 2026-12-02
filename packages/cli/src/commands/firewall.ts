@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { Storage } from '@obsurve/core';
+import { Storage, parsePolicy } from '@obsurve/core';
 import Table from 'cli-table3';
 
 export async function firewallCommand(action: string) {
@@ -79,4 +79,65 @@ export async function firewallCommand(action: string) {
     
     storage.close();
   }
+}
+
+export async function policyCommand(action: string, args: string[] = []) {
+  const storage = new Storage();
+
+  switch (action) {
+    case 'list': {
+      console.log(chalk.cyan('🛡️  Firewall Policies\n'));
+      const policies = storage.listPolicies();
+      if (policies.length === 0) {
+        console.log(chalk.gray('No policies configured.'));
+      } else {
+        policies.forEach((policy) => {
+          console.log(chalk.bold(policy.name));
+          console.log(chalk.gray(`  ID: ${policy.id}`));
+          console.log(chalk.gray(`  Condition: ${policy.condition.type}`));
+          console.log(chalk.gray(`  Action: ${policy.action.type}`));
+          console.log();
+        });
+      }
+      break;
+    }
+
+    case 'add': {
+      const policyFile = args[0];
+      if (!policyFile) {
+        console.error(chalk.red('Error: Policy file path is required.'));
+        console.error(chalk.gray('Usage: loop firewall:policy add <policy-file.json>'));
+        storage.close();
+        process.exit(1);
+      }
+
+      try {
+        const fs = await import('fs/promises');
+        const raw = await fs.readFile(policyFile, 'utf-8');
+        let doc: unknown;
+        try {
+          doc = JSON.parse(raw);
+        } catch (e: any) {
+          throw new Error(`invalid JSON in ${policyFile}: ${e.message}`);
+        }
+        const policy = parsePolicy(doc);
+        storage.savePolicy(policy);
+        console.log(chalk.green('✅ Policy added successfully:'));
+        console.log(chalk.white(`  Name: ${policy.name}`));
+        console.log(chalk.gray(`  ID: ${policy.id}`));
+      } catch (error: any) {
+        console.error(chalk.red(`Error: Failed to add policy - ${error.message}`));
+        storage.close();
+        process.exit(1);
+      }
+      break;
+    }
+
+    default:
+      console.error(chalk.red(`Unknown policy action "${action}". Usage: loop firewall:policy <list|add> [file]`));
+      storage.close();
+      process.exit(1);
+  }
+
+  storage.close();
 }

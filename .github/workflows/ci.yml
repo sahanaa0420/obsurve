@@ -29,7 +29,4 @@ jobs:
         run: npm test
 
       - name: Lint
-        run: npm run lint || echo "Linting skipped (not configured yet)"
-
-      - name: Run demo
-        run: npm run demo
+        run: npm run lint --if-present

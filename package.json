@@ -3,8 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "workspaces": [
-    "packages/*",
-    "packages/plugins/*"
+    "packages/*"
   ],
   "packageManager": "npm@10.9.9",
   "scripts": {
@@ -12,7 +11,6 @@
     "dev": "turbo run dev",
     "test": "turbo run test",
     "lint": "turbo run lint",
-    "demo": "npm run build && node packages/cli/dist/index.js demo",
     "clean": "turbo run clean && rm -rf node_modules",
     "loop": "node packages/cli/dist/index.js",
     "e2e": "bash scripts/e2e.sh"

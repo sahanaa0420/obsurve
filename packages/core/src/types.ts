@@ -6,61 +6,6 @@ export interface Signal {
   data: unknown;
 }
 
-export interface ProductionSnapshot {
-  id: string;
-  commitHash: string;
-  timestamp: number;
-  deployment: {
-    version: string;
-    commit: string;
-    environment: string;
-  };
-  dependencies: Dependency[];
-  models: ModelVersion[];
-  featureFlags: FeatureFlag[];
-  metrics: MetricSnapshot;
-  resources: ResourceSnapshot;
-}
-
-export interface Dependency {
-  name: string;
-  version: string;
-  previous?: string;
-}
-
-export interface ModelVersion {
-  name: string;
-  version: string;
-  provider: string;
-}
-
-export interface FeatureFlag {
-  name: string;
-  enabled: boolean;
-  rollout?: number;
-}
-
-export interface MetricSnapshot {
-  latency: Percentiles;
-  errorRate: number;
-  throughput: number;
-  availability: number;
-}
-
-export interface Percentiles {
-  p50: number;
-  p95: number;
-  p99: number;
-  p999?: number;
-}
-
-export interface ResourceSnapshot {
-  cpu: number;
-  memory: number;
-  disk?: number;
-  network?: number;
-}
-
 export interface CausalNode {
   id: string;
   type: string;
@@ -69,63 +14,12 @@ export interface CausalNode {
   evidence: Evidence[];
 }
 
-export interface Incident {
-  id: string;
-  title: string;
-  timestamp: number;
-  severity: 'low' | 'medium' | 'high' | 'critical';
-  causalChain: CausalNode[];
-  fingerprint: string;
-  hypotheses: Hypothesis[];
-  resolution?: Resolution;
-}
-
-export interface Resolution {
-  hypothesis: string;
-  action: string;
-  verified: boolean;
-  outcome: string;
-}
-
-export interface Hypothesis {
-  id: string;
-  agent: string;
-  claim: string;
-  confidence: number;
-  evidence: Evidence[];
-  predictions?: Prediction[];
-  verified: boolean;
-}
-
 export interface Evidence {
   type: 'metric' | 'log' | 'trace' | 'snapshot';
   query: string;
   data: unknown;
   timestamp: number;
   relevance: number;
-}
-
-export interface Prediction {
-  claim: string;
-  testable: boolean;
-  test?: string;
-}
-
-export interface Context {
-  incident?: Incident;
-  snapshot?: ProductionSnapshot;
-  signals: Signal[];
-  metadata: Record<string, unknown>;
-}
-
-export interface HypothesisAgent {
-  name: string;
-  analyze(context: Context): Promise<Hypothesis[]>;
-}
-
-export interface ScoredHypothesis extends Hypothesis {
-  score: number;
-  reasoning: string;
 }
 
 export interface AgentTrace {
@@ -219,3 +113,85 @@ export interface Action {
   type: 'drop' | 'sample' | 'redact' | 'alert';
   rate?: number;
 }
+
+// Kept as-is from today's types.ts: Signal, CausalNode, Evidence, AgentTrace, AgentSpan, AgentMetrics, Loop,
+// CardinalityReport, MetricCardinality, AttributeCardinality, CardinalityWarning, CardinalityProjection,
+// Policy, Condition, Action. Removed: ProductionSnapshot, Dependency, ModelVersion, FeatureFlag,
+// MetricSnapshot, Percentiles, ResourceSnapshot, old Incident, Resolution, Hypothesis, Prediction, Context,
+// HypothesisAgent, ScoredHypothesis.
+
+export interface SpanEvent { name: string; timestamp?: number; attributes: Record<string, unknown> }
+export interface SpanRow {
+  traceId: string; spanId: string; parentSpanId?: string;
+  service: string; version: string; environment: string;
+  name: string; kind: number; startMs: number; endMs: number; durationMs: number;
+  isError: boolean; isEntry: boolean; endpoint?: string; category: string;
+  attributes: Record<string, unknown>; events: SpanEvent[];
+}
+/** op key → [criticalMs, calls, totalMs, errors, category] */
+export type OpStatsTuple = [number, number, number, number, string];
+export type Profile = Record<string, OpStatsTuple>;
+export interface RequestRow {
+  traceId: string; spanId: string; service: string; environment: string; version: string; endpoint: string;
+  startMs: number; durationMs: number; isError: boolean; profile?: Profile;
+}
+export interface DeployRow {
+  service: string; environment: string; version: string; baselineVersion: string | null;
+  firstSeenMs: number; lastSeenMs: number; resource: Record<string, unknown>;
+}
+export type CheckStatus = 'insufficient_data' | 'healthy' | 'regressed';
+export interface RegressionCheck {
+  status: CheckStatus; latencyRegressed: boolean; errorsRegressed: boolean;
+  baselineRequests: number; candidateRequests: number;
+  baselineP50: number; baselineP95: number; candidateP50: number; candidateP95: number;
+  baselineErrorRate: number; candidateErrorRate: number;
+  mannWhitneyP: number; tailShare: number; tailP: number; errorP: number;
+}
+export interface DeployCheckRow {
+  service: string; environment: string; version: string; endpoint: string;
+  status: CheckStatus; checkedMs: number; check: RegressionCheck;
+}
+export interface OpStats { presence: number; callsPerRequest: number; perCallMs: number; meanCriticalMs: number; errorRate: number }
+export type FindingKind = 'new_operation' | 'more_calls' | 'slower_calls' | 'new_errors' | 'self_time' | 'removed_operation' | 'changed';
+export interface Finding {
+  op: string; category: string; kind: FindingKind;
+  impactMs: number;   // added mean critical-path ms per request (negative = time saved)
+  share: number;      // impactMs / totalDeltaMs, 0 when totalDeltaMs <= 0
+  baseline: OpStats; candidate: OpStats;
+  slowShare: number;  // share of slow candidate requests (> baseline p95) that call this op
+  fastShare: number;  // share of fast candidate requests (<= baseline p50) that call this op
+  summary: string;
+}
+export interface SideSummary {
+  version: string; requests: number; p50: number; p95: number; p99: number; meanMs: number;
+  errorRate: number; perMinute: number; fromMs: number; toMs: number;
+}
+export interface Rejection { claim: string; reason: string }
+export interface Change { key: string; before?: string; after?: string }
+export interface Analysis {
+  service: string; environment: string; endpoint: string;
+  baseline: SideSummary; candidate: SideSummary; check: RegressionCheck;
+  totalDeltaMs: number; explainedMs: number; otherMs: number;
+  findings: Finding[];          // latency findings by impactMs desc, then new_errors findings
+  rejected: Rejection[]; notes: string[];
+  changes: { resource: Change[]; flags: Change[] };
+  examples: { baselineTraceId?: string; candidateTraceId?: string };
+}
+export type IncidentStatus = 'open' | 'fixed' | 'rolled_back';
+export interface Incident {
+  id: string; title: string; timestamp: number; severity: 'medium' | 'high' | 'critical'; status: IncidentStatus;
+  service: string; environment: string; endpoint: string; baselineVersion: string; candidateVersion: string;
+  kind: 'latency' | 'errors' | 'latency+errors';
+  fingerprint: string; causalChain: CausalNode[];
+  analysis: Analysis;
+  baselineSample: { durations: number[]; errors: number };
+  candidateSample: { durations: number[]; errors: number };
+  exampleSpans: { baseline: SpanRow[]; candidate: SpanRow[] };
+  similar: Array<{ id: string; similarity: number }>;
+  verification?: { atMs: number; version: string; status: 'fixed' | 'rolled_back'; p95: number; confirmed: string[] };
+  stillRegressedIn?: string;
+  notes: Array<{ atMs: number; text: string }>;
+}
+export type IncidentSummary = Pick<Incident, 'id' | 'title' | 'timestamp' | 'severity' | 'status' | 'service' |
+  'environment' | 'endpoint' | 'baselineVersion' | 'candidateVersion' | 'similar'>;
+export type Verdict = 'watching' | 'healthy' | 'regressed';

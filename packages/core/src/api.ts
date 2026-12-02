@@ -27,7 +27,6 @@ export function createApiApp(storage: Storage): express.Application {
   };
 
   route('/api/health', () => ({ status: 'ok', service: 'obsurve-api' }));
-  route('/api/snapshots', () => storage.listSnapshots());
   route('/api/incidents', () => storage.listIncidents());
   route('/api/traces', () =>
     storage.listAgentTraces().map((trace) => {

@@ -1,8 +1,6 @@
 import Database from 'better-sqlite3';
 import {
-  ProductionSnapshot,
   Incident,
-  Hypothesis,
   AgentTrace,
   CardinalityReport,
   Policy,
@@ -24,13 +22,6 @@ export class Storage {
 
   private initSchema() {
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS snapshots (
-        id TEXT PRIMARY KEY,
-        commit_hash TEXT NOT NULL,
-        timestamp INTEGER NOT NULL,
-        data TEXT NOT NULL
-      );
-
       CREATE TABLE IF NOT EXISTS incidents (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
@@ -38,17 +29,6 @@ export class Storage {
         severity TEXT NOT NULL,
         fingerprint TEXT NOT NULL,
         data TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS hypotheses (
-        id TEXT PRIMARY KEY,
-        incident_id TEXT,
-        agent TEXT NOT NULL,
-        claim TEXT NOT NULL,
-        confidence REAL NOT NULL,
-        verified INTEGER NOT NULL,
-        data TEXT NOT NULL,
-        FOREIGN KEY (incident_id) REFERENCES incidents(id)
       );
 
       CREATE TABLE IF NOT EXISTS agent_traces (
@@ -68,49 +48,18 @@ export class Storage {
         data TEXT NOT NULL
       );
 
-      CREATE TABLE IF NOT EXISTS cardinality_reports (
-        id TEXT PRIMARY KEY,
-        timestamp INTEGER NOT NULL,
-        data TEXT NOT NULL
-      );
-
       CREATE TABLE IF NOT EXISTS policies (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         data TEXT NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_snapshots_timestamp ON snapshots(timestamp);
       CREATE INDEX IF NOT EXISTS idx_incidents_timestamp ON incidents(timestamp);
       CREATE INDEX IF NOT EXISTS idx_incidents_fingerprint ON incidents(fingerprint);
       CREATE INDEX IF NOT EXISTS idx_agent_traces_timestamp ON agent_traces(timestamp);
       CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON signals(timestamp);
       CREATE INDEX IF NOT EXISTS idx_signals_type ON signals(type);
     `);
-  }
-
-  saveSnapshot(snapshot: ProductionSnapshot): void {
-    const stmt = this.db.prepare(`
-      INSERT INTO snapshots (id, commit_hash, timestamp, data)
-      VALUES (?, ?, ?, ?)
-    `);
-    stmt.run(snapshot.id, snapshot.commitHash, snapshot.timestamp, JSON.stringify(snapshot));
-  }
-
-  getSnapshot(id: string): ProductionSnapshot | null {
-    const stmt = this.db.prepare('SELECT data FROM snapshots WHERE id = ?');
-    const row = stmt.get(id) as { data: string } | undefined;
-    return row ? JSON.parse(row.data) : null;
-  }
-
-  listSnapshots(limit: number = 100): ProductionSnapshot[] {
-    const stmt = this.db.prepare(`
-      SELECT data FROM snapshots
-      ORDER BY timestamp DESC
-      LIMIT ?
-    `);
-    const rows = stmt.all(limit) as { data: string }[];
-    return rows.map(row => JSON.parse(row.data));
   }
 
   saveIncident(incident: Incident): void {
@@ -134,17 +83,6 @@ export class Storage {
     return row ? JSON.parse(row.data) : null;
   }
 
-  findSimilarIncidents(fingerprint: string, limit: number = 10): Incident[] {
-    const stmt = this.db.prepare(`
-      SELECT data FROM incidents
-      WHERE fingerprint = ?
-      ORDER BY timestamp DESC
-      LIMIT ?
-    `);
-    const rows = stmt.all(fingerprint, limit) as { data: string }[];
-    return rows.map(row => JSON.parse(row.data));
-  }
-
   listIncidents(limit: number = 100): Incident[] {
     const stmt = this.db.prepare(`
       SELECT data FROM incidents
@@ -152,23 +90,8 @@ export class Storage {
       LIMIT ?
     `);
     const rows = stmt.all(limit) as { data: string }[];
-    return rows.map(row => JSON.parse(row.data));
-  }
-
-  saveHypothesis(hypothesis: Hypothesis, incidentId?: string): void {
-    const stmt = this.db.prepare(`
-      INSERT INTO hypotheses (id, incident_id, agent, claim, confidence, verified, data)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    stmt.run(
-      hypothesis.id,
-      incidentId || null,
-      hypothesis.agent,
-      hypothesis.claim,
-      hypothesis.confidence,
-      hypothesis.verified ? 1 : 0,
-      JSON.stringify(hypothesis)
-    );
+    // Rows written by the pre-regression-detective format have no `analysis`; skip them.
+    return rows.map(row => JSON.parse(row.data) as Incident).filter(i => i.analysis);
   }
 
   saveAgentTrace(trace: AgentTrace): void {
@@ -236,15 +159,6 @@ export class Storage {
 
   getMetricCardinality(): CardinalityReport['metrics'] {
     return this.getCardinalityReport().metrics;
-  }
-
-  saveCardinalityReport(report: CardinalityReport): void {
-    const stmt = this.db.prepare(`
-      INSERT INTO cardinality_reports (id, timestamp, data)
-      VALUES (?, ?, ?)
-    `);
-    const id = `report-${report.timestamp}`;
-    stmt.run(id, report.timestamp, JSON.stringify(report));
   }
 
   savePolicy(policy: Policy): void {

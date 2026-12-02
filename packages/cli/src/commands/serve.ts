@@ -67,7 +67,6 @@ export async function serveCommand(options: ServeOptions = {}) {
   const apiAddress = apiServer.address();
   const boundApiPort = apiAddress && typeof apiAddress === 'object' ? apiAddress.port : apiPort;
   console.log(`🌐 API server listening on http://localhost:${boundApiPort}`);
-  console.log(`   Snapshots: http://localhost:${boundApiPort}/api/snapshots`);
   console.log(`   Incidents: http://localhost:${boundApiPort}/api/incidents`);
   console.log(`   Traces: http://localhost:${boundApiPort}/api/traces`);
   console.log(`   Firewall: http://localhost:${boundApiPort}/api/firewall/{warnings,metrics}\n`);

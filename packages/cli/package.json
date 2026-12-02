@@ -20,7 +20,6 @@
   },
   "dependencies": {
     "@obsurve/core": "*",
-    "@obsurve/demo": "*",
     "chalk": "^4.1.2",
     "cli-table3": "^0.6.3",
     "commander": "^11.1.0",
