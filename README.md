@@ -26,7 +26,7 @@ obsurve notices a new `service.version` on a service, picks a baseline (the busi
 ```
 INC-0001  [critical]  checkout: POST /checkout slower since 817 (p95 153ms → 1.22s)
 status: fixed
-fixed in 818 (p95 148ms)
+fixed in 818 (p95 now 148ms)
 confirmed cause: redis GET cart
 confirmed cause: SELECT carts
 
@@ -58,19 +58,19 @@ The demo then opens a second incident (inventory 41 to 42) and links it to the f
 ## How it decides
 
 - **Is it a regression?** Per endpoint, the new version is compared with the baseline on requests, with at least 50 on each side (the most recent 2,000 are used). Latency counts as regressed when the median rose by at least 20% and 5 ms and the difference is statistically significant (Mann-Whitney, p < 0.001), or when at least 10% of requests now land above the baseline's p95 and p95 itself rose by at least 20% and 5 ms (a tail test that must pass both a binomial and a two-proportion test, plus Mann-Whitney p < 0.01). Errors count when the error rate rose by at least 1 percentage point and the difference is significant. Nothing fires on small samples.
-- **Where did the time go?** Each trace is reduced to its critical path: the chain of spans the request was actually waiting on. Parallel calls count only for the one that finished last, and time inside a span but not in its children is that span's self time. Per operation, obsurve compares how often it runs, how long each call takes and how much critical-path time it adds, and reports the added milliseconds and share of the total change. A cause has to appear far more in slow requests than in fast ones; claims that fail this are listed under "Ruled out".
+- **Where did the time go?** Each trace is reduced to its critical path: the chain of spans the request was actually waiting on. Overlapping calls are charged only for the time no later-finishing call covers, and time inside a span but not in its children is that span's self time. Per operation, obsurve compares how often it runs, how long each call takes and how much critical-path time it adds, and reports the added milliseconds and share of the total change. Each cause also shows the share of slow and of fast requests that make the call, as evidence for you to weigh; it does not decide anything. When latency regressed, "Ruled out" lists explanations the data contradicts: a call that only runs more often (its per-call time held steady), more traffic (request rate within 0.8x to 1.25x), CPU or memory pressure (utilization within 10 points, when those metrics are sent) and errors or timeouts (error rate unchanged).
 - **What else changed?** Differences in resource attributes and feature-flag span events between the two versions are listed next to the cause.
-- **Deploys are watched for 24 hours** after a version first appears. Severity: p95 3x or error rate +10 points is critical, 2x or +5 points is high, otherwise medium.
+- **Deploys are watched for 24 hours** after a version first appears, checking its 50 busiest endpoints. A deploy is `regressed` if any endpoint regressed and `healthy` if at least one endpoint was judged healthy; endpoints with too little traffic to judge are listed separately and don't hold the verdict back. Severity: p95 3x or error rate +10 points is critical, 2x or +5 points is high, otherwise medium.
 
 ## Verify and learn
 
-An open incident is checked once the bad version has stopped serving that endpoint, meaning it is absent from the endpoint's newest 200 requests, and at least 50 newer requests exist. Those requests are compared with the incident's frozen baseline. If they are back within 10% of the baseline p95 (and errors are not up), the incident is marked `fixed`, or `rolled_back` if the baseline version is the one serving again, and the operations that caused it are confirmed gone. If a later version is still regressed, the incident stays open with a "still regressed in <version>" note. Each incident gets a fingerprint of its causes, so when a new one resembles an old one you see the old one, how it was fixed and any note a human left with `loop incident:note`.
+An open incident is checked once the bad version has stopped serving that endpoint, meaning it is absent from the endpoint's newest 200 requests, and at least 50 newer requests exist. Those requests (the newest 2,000 after the bad version's last one) are compared with the incident's frozen baseline. If they show no regression against it, their p95 is within 10% of the baseline p95 and their error rate is within 1 percentage point of the baseline's, the incident is marked `fixed`, or `rolled_back` if the version serving most of them is the baseline version. Each cause is then checked against the new traffic and the ones back to baseline are listed as confirmed. If the replacement still regresses, the incident stays open with a "still regressed in <version>" note. Each incident gets a fingerprint of its causes, so when a new one resembles an older one (other endpoints of the same deploy don't count) you see the old one, how it was fixed and any note a human left with `loop incident:note`.
 
 ## Honest limits
 
-- It needs `service.version` on every service you want watched. Without it, no deploys and no incidents (`loop why <service> --baseline X --candidate Y` still works on explicit versions).
+- It needs `service.version` on every service you want watched. Without it, no deploys and no incidents (`loop why <service> --since <time>` still compares the traffic before and after a point in time).
 - It assumes head sampling (or no sampling). Tail-sampled traces keep slow or failing requests on purpose, which biases rates and percentiles.
-- One instance handles roughly 1,000 spans per second.
+- The watcher shares one thread with ingest, so it works in slices: per tick (30 s by default) it profiles requests for at most 2 s and prunes old data for at most 1 s. Measured on a laptop with 3-span requests, that profiles about 3,000 requests per second; deeper traces cost more. Above that a backlog builds and the watcher logs it. Raw OTLP ingest is not the limit (about 100,000 spans per second in a burst on the same machine).
 - Spans that arrive after the settle time (`OBSURVE_SETTLE_MS`, 20 s) are not counted.
 - Time spent inside one function with no child spans shows up as that span's self time; obsurve does not profile code.
 - Comparison is at the operation level (spans), not per user, per tenant or per line of code.
@@ -78,7 +78,7 @@ An open incident is checked once the bad version has stopped serving that endpoi
 
 ## Security
 
-- Set `OBSURVE_TOKEN` and every request must carry it. OTLP accepts only `Authorization: Bearer <token>`; the UI and API accept Bearer or HTTP Basic (any user name, token as the password). The `loop` client reads `OBSURVE_TOKEN` as well.
+- Set `OBSURVE_TOKEN` and every request must carry it. OTLP accepts only `Authorization: Bearer <token>`; the UI and API accept Bearer or HTTP Basic (any user name, token as the password). The `loop` client reads `OBSURVE_TOKEN` as well; prefer it to `--token`, which shows up in `ps` and shell history.
 - `serve` binds to `127.0.0.1` by default. `--host 0.0.0.0` (or `OBSURVE_HOST`) exposes it; do that only with a token set.
 - The token and Basic credentials travel in the clear over HTTP. Put a TLS reverse proxy in front before exposing the server beyond localhost.
 - Span names, attributes and service names are treated as untrusted input. Webhooks to Slack-style URLs get a short text; any other webhook receives an incident summary and a link, never raw samples or span attributes (they can hold SQL and URLs).
@@ -92,7 +92,7 @@ An open incident is checked once the bad version has stopped serving that endpoi
 | `OBSURVE_URL` | `http://localhost:8080` | Server the `loop` client talks to |
 | `OBSURVE_WEBHOOK_URL` | unset | POST when an incident opens or is verified (`hooks.slack.com` gets `{ text }`) |
 | `OBSURVE_PUBLIC_URL` | unset | Base URL used for links in webhooks |
-| `OBSURVE_RETENTION_DAYS` | 14 | Keep requests and signals this long |
+| `OBSURVE_RETENTION_DAYS` | 14 | Keep requests, signals and agent traces this long |
 | `OBSURVE_SPAN_RETENTION_HOURS` | 48 | Keep raw spans this long |
 | `OBSURVE_SETTLE_MS` | 20000 | Wait this long after a request before it is analysed |
 | `OBSURVE_WATCH_INTERVAL_MS` | 30000 | How often the watcher checks deploys |
@@ -124,7 +124,7 @@ loop firewall:analyze
 loop firewall:policy list|add <file>
 ```
 
-`status`, `why`, `incidents`, `incident:note` and `deploys` talk to a running server (`--server` / `OBSURVE_URL`, `--token` / `OBSURVE_TOKEN`). Run the CLI as `node packages/cli/dist/index.js` or `npm run loop --`.
+`status`, `why`, `incidents`, `incident:note` and `deploys` talk to a running server (`--server` / `OBSURVE_URL`, `OBSURVE_TOKEN` or `--token`, which is visible in `ps` and shell history). Run the CLI as `node packages/cli/dist/index.js` or `npm run loop --`.
 
 ## Docker
 
@@ -132,7 +132,7 @@ loop firewall:policy list|add <file>
 OBSURVE_TOKEN=change-me docker compose up --build
 ```
 
-Ports 4318 and 8080, data in the `obsurve-data` volume. CI builds the image on every push (`docker build .`, no registry push) but does not run it.
+Ports 4318 and 8080, data in the `obsurve-data` volume. Compose refuses to start without `OBSURVE_TOKEN`, since the container listens on all interfaces. CI builds the image on every push (`docker build .`, no registry push) but does not run it.
 
 ## Development
 

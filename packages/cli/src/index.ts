@@ -18,7 +18,7 @@ program
   .description('obsurve: Loop Engineering for intelligent observability')
   .version('0.1.0')
   .option('--server <url>', 'obsurve server for status/why/incidents/deploys (env OBSURVE_URL, default http://localhost:8080)')
-  .option('--token <token>', 'API token (env OBSURVE_TOKEN)')
+  .option('--token <token>', 'API token; prefer env OBSURVE_TOKEN (a flag shows up in ps and shell history)')
   .hook('preAction', (cmd) => setClientOptions({ server: cmd.opts().server, token: cmd.opts().token }));
 
 program

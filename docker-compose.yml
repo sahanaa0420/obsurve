@@ -9,8 +9,8 @@ services:
       - obsurve-data:/data
     environment:
       - OBSURVE_DB_PATH=/data/obsurve.db
-      # Required in practice: the server listens on 0.0.0.0 inside the container.
-      - OBSURVE_TOKEN=${OBSURVE_TOKEN:-}
+      # Required: the server listens on 0.0.0.0 inside the container, so compose refuses to start without a token.
+      - OBSURVE_TOKEN=${OBSURVE_TOKEN:?set OBSURVE_TOKEN}
       - OBSURVE_WEBHOOK_URL=${OBSURVE_WEBHOOK_URL:-}
       - OBSURVE_PUBLIC_URL=${OBSURVE_PUBLIC_URL:-}
 
