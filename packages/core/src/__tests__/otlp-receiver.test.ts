@@ -372,18 +372,6 @@ describe('OTLPReceiver', () => {
     });
   });
 
-  describe('Cost Calculation', () => {
-    it('should calculate cost for GPT-4', () => {
-      const cost = (receiver as any).calculateCost('gpt-4', 1000);
-      expect(cost).toBe(0.03);
-    });
-
-    it('should calculate cost for other models', () => {
-      const cost = (receiver as any).calculateCost('gpt-3.5-turbo', 1000);
-      expect(cost).toBe(0.002);
-    });
-  });
-
   describe('Span Type Inference', () => {
     it('should infer plan span type', () => {
       const type = (receiver as any).inferSpanType('plan step', {});

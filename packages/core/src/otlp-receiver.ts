@@ -327,8 +327,9 @@ export class OTLPReceiver {
     const spansById = new Map<string, AgentSpan>((existing?.spans || []).map((s) => [s.spanId, s]));
     for (const { span } of incoming) {
       const attrs = this.parseAttributes(span.attributes);
-      const tokens =
-        (Number(attrs['gen_ai.usage.input_tokens']) || 0) + (Number(attrs['gen_ai.usage.output_tokens']) || 0);
+      const inputTokens = Number(attrs['gen_ai.usage.input_tokens']) || 0;
+      const outputTokens = Number(attrs['gen_ai.usage.output_tokens']) || 0;
+      const spanModel = attrs['gen_ai.response.model'] || attrs['gen_ai.request.model'];
       const start = nanosToMillis(span.startTimeUnixNano) ?? 0;
       spansById.set(span.spanId, {
         spanId: span.spanId,
@@ -338,7 +339,10 @@ export class OTLPReceiver {
         startTime: start,
         endTime: nanosToMillis(span.endTimeUnixNano) ?? start,
         attributes: attrs,
-        tokens,
+        tokens: inputTokens + outputTokens,
+        inputTokens,
+        outputTokens,
+        model: spanModel ? String(spanModel) : undefined,
       });
     }
     const agentSpans = [...spansById.values()].sort((a, b) => a.startTime - b.startTime);
@@ -396,12 +400,6 @@ export class OTLPReceiver {
     if (lowerName.includes('tool') || lowerName.includes('execute')) return 'execute_tool';
     if (lowerName.includes('workflow')) return 'invoke_workflow';
     return 'invoke_agent';
-  }
-
-  private calculateCost(model: string, tokens: number): number {
-    // Simplified cost calculation (per 1K tokens)
-    const costPer1K = model.includes('gpt-4') ? 0.03 : 0.002;
-    return (tokens / 1000) * costPer1K;
   }
 
   /** Firewall policies are read from the DB on every request so `loop firewall:policy add` takes effect live. */

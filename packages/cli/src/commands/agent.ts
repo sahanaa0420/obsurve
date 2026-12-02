@@ -41,8 +41,8 @@ export async function agentCommand(action: string, traceId: string) {
       ['Total Spans', trace.spans.length.toString()],
       ['Total Tokens', trace.metrics.totalTokens.toLocaleString()],
       ['Wasted Tokens', chalk.red(trace.metrics.wastedTokens.toLocaleString())],
-      ['Total Cost', `$${trace.metrics.totalCost.toFixed(4)}`],
-      ['Wasted Cost', chalk.red(`$${trace.metrics.wastedCost.toFixed(4)}`)],
+      ['Total Cost', trace.metrics.totalCost === null ? 'unknown' : `$${trace.metrics.totalCost.toFixed(4)}`],
+      ['Wasted Cost', chalk.red(trace.metrics.wastedCost === null ? 'unknown' : `$${trace.metrics.wastedCost.toFixed(4)}`)],
       ['Efficiency', `${Math.round((1 - trace.metrics.wastedTokens / trace.metrics.totalTokens) * 100)}%`]
     );
 
@@ -58,7 +58,6 @@ export async function agentCommand(action: string, traceId: string) {
         console.log(chalk.gray(`   Description: ${loop.description}`));
         console.log(chalk.gray(`   Iterations: ${loop.iterations}`));
         console.log(chalk.red(`   Wasted Tokens: ${loop.wastedTokens.toLocaleString()}`));
-        console.log(chalk.red(`   Wasted Cost: $${(loop.wastedTokens * 0.00003).toFixed(4)}`));
         console.log(chalk.gray(`   Affected Spans: ${loop.spans.length}`));
         console.log();
       });

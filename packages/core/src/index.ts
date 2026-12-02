@@ -2,6 +2,7 @@ export * from './types';
 export * from './storage';
 export * from './genome';
 export * from './loop-detector';
+export * from './pricing';
 export * from './firewall';
 export * from './otlp-receiver';
 export * from './db';

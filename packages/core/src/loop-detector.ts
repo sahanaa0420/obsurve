@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { AgentTrace, AgentSpan, Loop } from './types';
+import { ModelPrice, loadPricing, priceFor } from './pricing';
 
 export class LoopDetector {
   detect(trace: AgentTrace): Loop[] {
@@ -106,33 +107,25 @@ export class LoopDetector {
   }
 
   private detectContextExplosion(trace: AgentTrace): Loop[] {
-    const loops: Loop[] = [];
-    const spans = trace.spans.sort((a, b) => a.startTime - b.startTime);
-
-    let contextSize = 0;
-    const growthSpans: AgentSpan[] = [];
-
-    for (const span of spans) {
-      const tokens = span.tokens || 0;
-      contextSize += tokens;
-
-      if (contextSize > 20000 && tokens > 4000) {
-        growthSpans.push(span);
-      }
+    // Longest run of strictly growing prompt (input) sizes across LLM calls, in start order.
+    const calls = trace.spans.filter(s => (s.inputTokens || 0) > 0).sort((a, b) => a.startTime - b.startTime);
+    let best: AgentSpan[] = [];
+    let run: AgentSpan[] = [];
+    for (const span of calls) {
+      run = run.length && span.inputTokens! > run[run.length - 1].inputTokens! ? [...run, span] : [span];
+      if (run.length > best.length) best = run;
     }
-
-    if (growthSpans.length >= 3) {
-      const wastedTokens = growthSpans.reduce((sum, s) => sum + (s.tokens || 0), 0) * 0.7;
-      loops.push({
-        type: 'context_explosion',
-        spans: growthSpans.map(s => s.spanId),
-        iterations: growthSpans.length,
-        wastedTokens: Math.floor(wastedTokens),
-        description: `Context size exploded to ${contextSize} tokens across ${growthSpans.length} operations`,
-      });
-    }
-
-    return loops;
+    if (best.length < 3) return [];
+    const first = best[0].inputTokens!;
+    const last = best[best.length - 1].inputTokens!;
+    if (last < 20000 || last < 3 * first) return [];
+    return [{
+      type: 'context_explosion',
+      spans: best.map(s => s.spanId),
+      iterations: best.length,
+      wastedTokens: best.slice(1).reduce((sum, s) => sum + s.inputTokens! - first, 0),
+      description: `Prompt size grew from ${first} to ${last} input tokens across ${best.length} LLM calls`,
+    }];
   }
 
   private getToolCallSignature(span: AgentSpan): string {
@@ -153,40 +146,45 @@ export class LoopDetector {
     return a.name === b.name && a.type === b.type;
   }
 
-  calculateMetrics(trace: AgentTrace): void {
+  calculateMetrics(trace: AgentTrace, pricing: Record<string, ModelPrice> = loadPricing()): void {
     const loops = this.detect(trace);
     trace.loops = loops;
 
-    trace.metrics.totalTokens = trace.spans.reduce((sum, s) => sum + (s.tokens || 0), 0);
-    
-    // Track which spans have been counted to avoid double-counting across different loop types
-    const countedSpanIds = new Set<string>();
-    let totalWastedTokens = 0;
-    
-    // Each loop already has wastedTokens calculated (excluding the first span)
-    // We need to make sure spans aren't counted in multiple loops
+    const byId = new Map(trace.spans.map(s => [s.spanId, s]));
+    // Each span is wasted at most once, even if several loops cover it. Context-explosion waste is the
+    // growth over the first prompt, not the span's whole tokens.
+    const wasted = new Map<string, number>();
     for (const loop of loops) {
-      let loopWastedTokens = 0;
-      
-      // Skip first span in the loop (it's not wasted, only repetitions are)
+      const first = loop.type === 'context_explosion' ? byId.get(loop.spans[0])?.inputTokens || 0 : 0;
       for (let i = 1; i < loop.spans.length; i++) {
-        const spanId = loop.spans[i];
-        if (!countedSpanIds.has(spanId)) {
-          const span = trace.spans.find(s => s.spanId === spanId);
-          if (span) {
-            loopWastedTokens += span.tokens || 0;
-            countedSpanIds.add(spanId);
-          }
-        }
+        const span = byId.get(loop.spans[i]);
+        if (!span || wasted.has(span.spanId)) continue;
+        const t = loop.type === 'context_explosion' ? (span.inputTokens || 0) - first : span.tokens || 0;
+        wasted.set(span.spanId, Math.min(Math.max(t, 0), span.tokens || 0));
       }
-      
-      totalWastedTokens += loopWastedTokens;
     }
-    
-    // Wasted tokens cannot exceed total tokens
-    trace.metrics.wastedTokens = Math.min(totalWastedTokens, trace.metrics.totalTokens);
-    trace.metrics.totalCost = trace.metrics.totalTokens * 0.00003;
-    trace.metrics.wastedCost = trace.metrics.wastedTokens * 0.00003;
-    trace.metrics.duration = Math.max(...trace.spans.map(s => s.endTime)) - Math.min(...trace.spans.map(s => s.startTime));
+
+    let totalTokens = 0, wastedTokens = 0;
+    let totalCost: number | null = 0, wastedCost: number | null = 0;
+    for (const s of trace.spans) {
+      const tokens = s.tokens || 0;
+      const w = wasted.get(s.spanId) || 0;
+      totalTokens += tokens;
+      wastedTokens += w;
+      if (!tokens) continue;
+      const price = priceFor(s.model || trace.model, pricing);
+      // Spans without an in/out split (old stored traces) can't be priced honestly.
+      if (!price || s.inputTokens === undefined || s.outputTokens === undefined) { totalCost = wastedCost = null; continue; }
+      const cost = (s.inputTokens / 1e6) * price.inputPerM + (s.outputTokens / 1e6) * price.outputPerM;
+      if (totalCost !== null) totalCost += cost;
+      if (wastedCost !== null) wastedCost += (w / tokens) * cost;
+    }
+    trace.metrics.totalTokens = totalTokens;
+    trace.metrics.wastedTokens = Math.min(wastedTokens, totalTokens);
+    trace.metrics.totalCost = totalCost;
+    trace.metrics.wastedCost = wastedCost;
+    trace.metrics.duration = trace.spans.length
+      ? Math.max(...trace.spans.map(s => s.endTime)) - Math.min(...trace.spans.map(s => s.startTime))
+      : 0;
   }
 }

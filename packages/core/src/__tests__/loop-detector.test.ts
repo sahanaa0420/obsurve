@@ -183,4 +183,49 @@ describe('LoopDetector', () => {
     };
     expect(detector.detect(trace).map(l => l.type)).toEqual(['retry']);
   });
+
+  describe('cost and context explosion', () => {
+    const llm = (i: number, inputTokens: number, outputTokens = 0, startTime = 1000 + i * 1000): AgentSpan => ({
+      spanId: `l-${i}`, name: `chat ${i}`, type: 'invoke_agent', startTime, endTime: startTime + 500, attributes: {},
+      tokens: inputTokens + outputTokens, inputTokens, outputTokens,
+    });
+    const mk = (spans: AgentSpan[], model = 'm'): AgentTrace => ({
+      traceId: 't', agentId: 'a', goal: 'g', plan: [], model, spans, loops: [],
+      metrics: { totalTokens: 0, totalCost: 0, wastedTokens: 0, wastedCost: 0, duration: 0 },
+    });
+    const table = { m: { inputPerM: 1, outputPerM: 2 } };
+
+    it('prices known models per input/output token', () => {
+      const t = mk([llm(0, 1000, 500)]);
+      detector.calculateMetrics(t, table);
+      expect(t.metrics.totalCost).toBeCloseTo(0.002, 9);
+    });
+
+    it('reports unknown cost (null) for unknown models but still counts tokens', () => {
+      const t = mk([llm(0, 1000, 500)], 'mystery');
+      detector.calculateMetrics(t, table);
+      expect(t.metrics.totalTokens).toBe(1500);
+      expect(t.metrics.totalCost).toBeNull();
+      expect(t.metrics.wastedCost).toBeNull();
+    });
+
+    it('flags a growing prompt and wastes the growth over the first prompt', () => {
+      const t = mk([5000, 9000, 14000, 22000].map((n, i) => llm(i, n)));
+      const loops = detector.detect(t);
+      expect(loops).toHaveLength(1);
+      expect(loops[0]).toMatchObject({ type: 'context_explosion', wastedTokens: 30000 });
+    });
+
+    it('does not flag flat or healthy-total traces', () => {
+      expect(detector.detect(mk(Array.from({ length: 30 }, (_, i) => llm(i, 6000))))).toEqual([]);
+      expect(detector.detect(mk([8000, 8000, 8000, 8000].map((n, i) => llm(i, n))))).toEqual([]);
+    });
+
+    it('does not reorder trace.spans', () => {
+      const spans = [llm(2, 100, 0, 3000), llm(0, 100, 0, 1000), llm(1, 100, 0, 2000)];
+      const t = mk(spans);
+      detector.calculateMetrics(t, table);
+      expect(t.spans.map(s => s.spanId)).toEqual(['l-2', 'l-0', 'l-1']);
+    });
+  });
 });

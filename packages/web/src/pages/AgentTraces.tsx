@@ -16,8 +16,8 @@ interface AgentTrace {
   metrics: {
     totalTokens: number;
     wastedTokens: number;
-    totalCost: number;
-    wastedCost: number;
+    totalCost: number | null;
+    wastedCost: number | null;
     duration: number;
   };
   loops: Loop[];
@@ -173,7 +173,7 @@ export default function AgentTraces() {
                   <div className="stat-label">wasted tokens</div>
                 </div>
                 <div className="stat">
-                  <div className="stat-value">${selected.metrics.totalCost.toFixed(2)}</div>
+                  <div className="stat-value">{selected.metrics.totalCost === null ? 'cost unknown' : `$${selected.metrics.totalCost.toFixed(2)}`}</div>
                   <div className="stat-label">total cost</div>
                 </div>
               </div>
@@ -202,9 +202,6 @@ export default function AgentTraces() {
                     <div style={{ display: 'flex', gap: '1rem', fontSize: '0.875rem', color: '#fbb6ce' }}>
                       <span>Iterations: {loop.iterations}</span>
                       <span>Wasted: {loop.wastedTokens.toLocaleString()} tokens</span>
-                      <span>
-                        Cost: ${((loop.wastedTokens / 1000) * 0.03).toFixed(2)}
-                      </span>
                     </div>
                   </div>
                 ))}

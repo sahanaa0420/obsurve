@@ -42,14 +42,18 @@ export interface AgentSpan {
   endTime: number;
   attributes: Record<string, unknown>;
   tokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  model?: string;
   cost?: number;
 }
 
 export interface AgentMetrics {
   totalTokens: number;
-  totalCost: number;
+  /** null = some span's model has no known price */
+  totalCost: number | null;
   wastedTokens: number;
-  wastedCost: number;
+  wastedCost: number | null;
   duration: number;
 }
 
