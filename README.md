@@ -219,6 +219,8 @@ How to read one finding:
 - **What does not explain it?** A query that only runs more often, a change in traffic, CPU or memory pressure (when those metrics are sent) and errors are each checked against the data and listed under "Ruled out" when the data contradicts them.
 - **What changed?** Resource attributes and OpenTelemetry `feature_flag.evaluation` span events are compared between the two versions.
 
+Every metric and threshold: [docs/metrics.md](docs/metrics.md)
+
 <details>
 <summary>The exact rules</summary>
 
