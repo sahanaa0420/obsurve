@@ -8,6 +8,7 @@ import { Storage } from '../storage';
 import { incidentSummary } from '../incident';
 import { Watcher, WatcherOptions, watcherOptionsFromEnv } from '../watcher';
 import { incidentText, notify } from '../notify';
+import * as profile from '../profile';
 
 const NOW = Date.parse('2026-06-01T12:00:00Z'), HOUR = 3_600_000;
 const logs: string[] = [];
@@ -132,6 +133,25 @@ it('keeps an incident open while the bad version still serves, and records a sti
   } finally {
     fetch.mock.mockRestore();
   }
+});
+
+it('re-verifies an open incident only when its endpoint has new requests, and loads profiles only once recovered (M4)', async () => {
+  await regress();
+  const w = new Watcher(t.storage, opts);
+  await w.tick(NOW);
+  await ingest(bad('819'), 1, 0);
+  const list = jest.spyOn(t.storage, 'listRequests');
+  // verification loads (version-less); check() and comparisons always name a version
+  const loads = () => list.mock.calls.map(([q]) => q).filter((q) => q.version === undefined && q.limit === 2000);
+  await w.tick(NOW);
+  expect(t.storage.getIncident('INC-0001')).toMatchObject({ status: 'open', stillRegressedIn: '819' });
+  expect(loads()).toEqual([expect.objectContaining({ endpoint: 'POST /checkout' })]);
+  expect(loads()[0].withProfile).toBeFalsy(); // still slow: durations were enough
+  list.mockClear();
+  await w.tick(NOW);
+  expect(loads()).toEqual([]); // nothing new on the endpoint: not reloaded
+  expect(t.storage.getIncident('INC-0001')).toMatchObject({ status: 'open', stillRegressedIn: '819' });
+  // the recovered path still loads profiles: the 818 fix test above confirms causes from them
 });
 
 it('stays quiet for a healthy deploy', async () => {
@@ -323,8 +343,51 @@ it('prunes on the first tick and then once per pruneEveryMs', async () => {
   await w.tick(NOW);
   await w.tick(NOW + 60_000);
   await w.tick(NOW + HOUR);
-  const retention = { spanRetentionMs: 48 * HOUR, retentionMs: 14 * 24 * HOUR };
+  const retention = { spanRetentionMs: 48 * HOUR, retentionMs: 14 * 24 * HOUR, maxBatches: 2 };
   expect(prune.mock.calls).toEqual([[NOW, retention], [NOW + HOUR, retention]]);
+});
+
+it('profiles in batches until it has caught up (I1)', async () => {
+  const batches = [5000, 5000, 12];
+  const spy = jest.spyOn(profile, 'profileSettled').mockImplementation(() => batches.shift() ?? 0);
+  try {
+    expect((await new Watcher(t.storage, opts).tick(NOW)).profiled).toBe(10_012);
+    expect(spy).toHaveBeenCalledTimes(3);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('stops profiling after 2 s in a tick and logs the backlog once (I1)', async () => {
+  const spy = jest.spyOn(profile, 'profileSettled').mockReturnValue(5000);
+  let clock = 0;
+  const perf = jest.spyOn(performance, 'now').mockImplementation(() => (clock += 700));
+  try {
+    expect((await new Watcher(t.storage, opts).tick(NOW)).profiled).toBe(15_000);
+    expect(logs.splice(0)).toEqual(['watcher: profiling backlog: 0 settled requests left for the next tick (15000 profiled in this one)']);
+  } finally {
+    spy.mockRestore();
+    perf.mockRestore();
+  }
+});
+
+it('prunes a backlog in small slices, at most 1 s per tick, and carries on next tick (I6)', async () => {
+  const left = (more: boolean) => ({ spans: 1, requests: 0, signals: 0, agentTraces: 0, more });
+  const prune = jest.spyOn(t.storage, 'prune').mockReturnValue(left(true));
+  let clock = 0;
+  const perf = jest.spyOn(performance, 'now').mockImplementation(() => (clock += 300));
+  try {
+    const w = new Watcher(t.storage, opts);
+    await w.tick(NOW); // slices at 300, 600, 900 ms elapsed; the 4th ends the 1 s budget
+    expect(prune).toHaveBeenCalledTimes(4);
+    prune.mockReturnValueOnce(left(true)).mockReturnValue(left(false));
+    await w.tick(NOW + 30_000); // backlog: prunes again although pruneEveryMs has not passed
+    expect(prune).toHaveBeenCalledTimes(6);
+    await w.tick(NOW + 60_000); // caught up: back to once per pruneEveryMs
+    expect(prune).toHaveBeenCalledTimes(6);
+  } finally {
+    perf.mockRestore();
+  }
 });
 
 it('start() ticks on an interval, logs tick failures, and stop() ends it', async () => {

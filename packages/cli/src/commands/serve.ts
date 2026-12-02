@@ -69,7 +69,7 @@ export async function serveCommand(options: ServeOptions = {}) {
 
   try {
     apiServer = await new Promise<Server>((resolveServer, reject) => {
-      const server = createApiApp(storage, { token, webDir }).listen(apiPort, host);
+      const server = createApiApp(storage, { token, webDir, minRequests: watcherOpts.minRequests }).listen(apiPort, host);
       server.once('listening', () => resolveServer(server));
       server.once('error', reject);
     });

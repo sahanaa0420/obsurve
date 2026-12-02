@@ -77,9 +77,13 @@ export class Storage {
       CREATE TABLE IF NOT EXISTS requests (trace_id TEXT NOT NULL, span_id TEXT NOT NULL, service TEXT NOT NULL,
         environment TEXT NOT NULL, version TEXT NOT NULL, endpoint TEXT NOT NULL, start_ms REAL NOT NULL,
         duration_ms REAL NOT NULL, is_error INTEGER NOT NULL, profile TEXT NOT NULL, PRIMARY KEY (trace_id, span_id));
-      CREATE INDEX IF NOT EXISTS idx_requests_lookup ON requests(service, environment, endpoint, version, start_ms);
-      CREATE INDEX IF NOT EXISTS idx_requests_start ON requests(start_ms);
+      -- every hot query is an index search (pinned by an EXPLAIN QUERY PLAN test); the watcher shares the ingest thread
       CREATE INDEX IF NOT EXISTS idx_requests_endpoint_time ON requests(service, environment, endpoint, start_ms);
+      CREATE INDEX IF NOT EXISTS idx_requests_version ON requests(service, environment, version, endpoint, start_ms);
+      CREATE INDEX IF NOT EXISTS idx_requests_service_time ON requests(service, environment, start_ms, version);
+      CREATE INDEX IF NOT EXISTS idx_requests_recent ON requests(start_ms, service, environment);
+      DROP INDEX IF EXISTS idx_requests_lookup;
+      DROP INDEX IF EXISTS idx_requests_start;
       CREATE TABLE IF NOT EXISTS deploys (service TEXT NOT NULL, environment TEXT NOT NULL, version TEXT NOT NULL,
         baseline_version TEXT, first_seen_ms REAL NOT NULL, last_seen_ms REAL NOT NULL, resource TEXT NOT NULL,
         PRIMARY KEY (service, environment, version));
@@ -91,6 +95,10 @@ export class Storage {
 
       CREATE INDEX IF NOT EXISTS idx_incidents_timestamp ON incidents(timestamp);
       CREATE INDEX IF NOT EXISTS idx_incidents_fingerprint ON incidents(fingerprint);
+      -- expression indexes for listIncidents filters: the expressions must match its json_extract(data, '$.key') text
+      CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(json_extract(data, '$.status'), timestamp);
+      CREATE INDEX IF NOT EXISTS idx_incidents_scope ON incidents(json_extract(data, '$.service'),
+        json_extract(data, '$.environment'), json_extract(data, '$.endpoint'), json_extract(data, '$.candidateVersion'));
       CREATE INDEX IF NOT EXISTS idx_agent_traces_timestamp ON agent_traces(timestamp);
       CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON signals(timestamp);
       CREATE INDEX IF NOT EXISTS idx_signals_type ON signals(type);
@@ -122,7 +130,7 @@ export class Storage {
     // Rows written by the pre-regression-detective format have no `analysis`; filter in SQL so LIMIT can't be starved by them.
     const clauses = [`json_extract(data, '$.analysis') IS NOT NULL`];
     const args: unknown[] = [];
-    // ponytail: filters parse each row's JSON (full scan); add indexed columns if incidents reach the thousands.
+    // status and service/environment/endpoint/candidateVersion filters are served by expression indexes (initSchema)
     for (const key of INCIDENT_FILTER_KEYS) {
       if (where[key] === undefined) continue;
       clauses.push(`json_extract(data, '$.${key}') = ?`);
@@ -285,6 +293,11 @@ export class Storage {
     return rows.map(toSpan);
   }
 
+  countUnprofiled(endedBeforeMs: number): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM spans WHERE is_entry = 1 AND profiled = 0 AND end_ms < ?')
+      .get(endedBeforeMs) as { n: number }).n;
+  }
+
   saveRequests(rows: RequestRow[]): void {
     const ins = this.db.prepare(`INSERT OR REPLACE INTO requests
       (trace_id, span_id, service, environment, version, endpoint, start_ms, duration_ms, is_error, profile)
@@ -337,7 +350,10 @@ export class Storage {
   }
 
   activeServices(sinceMs: number): Array<{ service: string; environment: string; requests: number; lastSeenMs: number }> {
-    return this.db.prepare(`SELECT service, environment, COUNT(*) AS requests, MAX(start_ms) AS lastSeenMs FROM requests
+    // INDEXED BY: unhinted, SQLite scans a whole (service, ...) index to group without sorting.
+    // ponytail: still counts every request in the window; keep per-minute rollups if 24 h of rows gets too many to count.
+    return this.db.prepare(`SELECT service, environment, COUNT(*) AS requests, MAX(start_ms) AS lastSeenMs
+      FROM requests INDEXED BY idx_requests_recent
       WHERE start_ms >= ? GROUP BY service, environment ORDER BY requests DESC`
     ).all(sinceMs) as Array<{ service: string; environment: string; requests: number; lastSeenMs: number }>;
   }
@@ -362,14 +378,15 @@ export class Storage {
     return r ? toDeploy(r) : null;
   }
 
-  listDeploys(opts: { service?: string; sinceMs?: number } = {}): DeployRow[] {
+  /** Newest first; `limit` caps the rows (default all). */
+  listDeploys(opts: { service?: string; sinceMs?: number; limit?: number } = {}): DeployRow[] {
     const where: string[] = [];
     const args: unknown[] = [];
     if (opts.service !== undefined) { where.push('service = ?'); args.push(opts.service); }
     if (opts.sinceMs !== undefined) { where.push('first_seen_ms >= ?'); args.push(opts.sinceMs); }
     const rows = this.db.prepare(
-      `SELECT * FROM deploys ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY first_seen_ms DESC`
-    ).all(...args) as DeployDbRow[];
+      `SELECT * FROM deploys ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY first_seen_ms DESC LIMIT ?`
+    ).all(...args, opts.limit ?? -1) as DeployDbRow[];
     return rows.map(toDeploy);
   }
 
@@ -433,23 +450,32 @@ export class Storage {
     return out;
   }
 
-  prune(nowMs: number, opts: { spanRetentionMs: number; retentionMs: number; batch?: number }): { spans: number; requests: number; signals: number } {
+  /**
+   * Deletes rows past retention in `batch`-row statements, at most `maxBatches` per call, so a backlog (say, after
+   * downtime) is spread over calls instead of blocking ingest; `more` means expired rows remain for the next call.
+   */
+  prune(nowMs: number, opts: { spanRetentionMs: number; retentionMs: number; batch?: number; maxBatches?: number }):
+    { spans: number; requests: number; signals: number; agentTraces: number; more: boolean } {
     const batch = Math.max(1, Math.floor(opts.batch ?? 5000));
-    const del = (table: string, col: string, cutoff: number): number => {
-      const stmt = this.db.prepare(
-        `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`);
+    let budget = Math.max(1, Math.floor(opts.maxBatches ?? 20));
+    // agent traces can carry prompt content: they age out with requests
+    const tables: Array<[string, string, number]> = [['spans', 'start_ms', nowMs - opts.spanRetentionMs],
+      ['requests', 'start_ms', nowMs - opts.retentionMs], ['signals', 'timestamp', nowMs - opts.retentionMs],
+      ['agent_traces', 'timestamp', nowMs - opts.retentionMs]];
+    const [spans, requests, signals, agentTraces] = tables.map(([table, col, cutoff]) => {
+      const stmt = this.db.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`);
       let total = 0;
-      for (;;) {
+      while (budget > 0) {
+        budget--;
         const n = stmt.run(cutoff, batch).changes;
         total += n;
-        if (n < batch) return total;
+        if (n < batch) break;
       }
-    };
-    return {
-      spans: del('spans', 'start_ms', nowMs - opts.spanRetentionMs),
-      requests: del('requests', 'start_ms', nowMs - opts.retentionMs),
-      signals: del('signals', 'timestamp', nowMs - opts.retentionMs),
-    };
+      return total;
+    });
+    const more = tables.some(([table, col, cutoff]) =>
+      this.db.prepare(`SELECT 1 FROM ${table} WHERE ${col} < ? LIMIT 1`).get(cutoff) !== undefined);
+    return { spans, requests, signals, agentTraces, more };
   }
 
   close(): void {

@@ -322,6 +322,48 @@ describe('Regression data', () => {
       { service: 'svc', environment: 'stg', requests: 1, lastSeenMs: 1005 }]);
   });
 
+  /** EXPLAIN QUERY PLAN of every statement `fn` prepares, joined. */
+  const planOf = (fn: () => unknown): string => {
+    const db = storage['db'];
+    const prepare = db.prepare.bind(db);
+    const seen: string[] = [];
+    const spy = jest.spyOn(db, 'prepare').mockImplementation(((sql: string) => { seen.push(sql); return prepare(sql); }) as any);
+    try { fn(); } finally { spy.mockRestore(); }
+    return seen.map((sql) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array((sql.match(/\?/g) ?? []).length).fill(null)) as Array<{ detail: string }>)
+      .map((r) => r.detail).join(' | ')).join(' || ');
+  };
+
+  it('serves the hot request queries from indexes: no full scans, no row sorts (C1)', () => {
+    const q = { service: 's', environment: 'e' };
+    const rowQueries = {
+      servingVersion: () => storage.listRequests({ ...q, limit: 200 }),
+      sinceBusiestEndpoint: () => storage.listRequests({ ...q, fromMs: 0, limit: 2000 }),
+      verifyRecent: () => storage.listRequests({ ...q, endpoint: 'x', limit: 200 }),
+      verifyCurrent: () => storage.listRequests({ ...q, endpoint: 'x', fromMs: 0, limit: 2000 }),
+      verifyBadLast: () => storage.listRequests({ ...q, endpoint: 'x', version: 'v', limit: 1 }),
+      versionSamples: () => storage.listRequests({ ...q, endpoint: 'x', version: 'v', fromMs: 0, limit: 2000, withProfile: true }),
+      sinceBaseline: () => storage.listRequests({ ...q, endpoint: 'x', fromMs: 0, toMs: 1, limit: 2000 }),
+    };
+    for (const [name, fn] of Object.entries(rowQueries)) {
+      const plan = planOf(fn);
+      expect(`${name}: ${plan}`).not.toMatch(/SCAN requests|TEMP B-TREE/);
+    }
+    // grouped in index order; only the few result groups are sorted
+    expect(planOf(() => storage.endpointsFor('s', 'e', 'v'))).toMatch(/^SEARCH requests USING COVERING INDEX \S+ \(service=\? AND environment=\? AND version=\?\)( \| USE TEMP B-TREE FOR ORDER BY)?$/);
+    // time-window aggregates read only the window, from a covering index
+    expect(planOf(() => storage.versionCounts('s', 'e', 0, 1))).toMatch(/^SEARCH requests USING COVERING INDEX \S+ \(service=\? AND environment=\? AND start_ms>\? AND start_ms<\?\)/);
+    expect(planOf(() => storage.activeServices(0))).toMatch(/^SEARCH requests USING COVERING INDEX \S+ \(start_ms>\?\)/);
+    expect(planOf(() => storage.countUnprofiled(0))).toMatch(/^SEARCH spans USING COVERING INDEX/);
+    expect(planOf(() => storage.unprofiledEntries(0, 10))).not.toMatch(/SCAN spans|TEMP B-TREE/);
+  });
+
+  it('serves incident filters from expression indexes, not a JSON parse of every row (M3)', () => {
+    const dedupe = planOf(() => storage.listIncidents(1, { service: 's', environment: 'e', endpoint: 'x', candidateVersion: 'v' }));
+    expect(dedupe).toMatch(/^SEARCH incidents USING INDEX idx_incidents_scope \(<expr>=\? AND <expr>=\? AND <expr>=\? AND <expr>=\?\)/);
+    expect(planOf(() => storage.listIncidents(1, { service: 's' }))).toMatch(/^SEARCH incidents USING INDEX idx_incidents_scope/);
+    expect(planOf(() => storage.listIncidents(1000, { status: 'open' }))).toMatch(/^SEARCH incidents USING INDEX idx_incidents_status \(<expr>=\?\)$/);
+  });
+
   it('recordSeen skips unversioned and keeps min/max', () => {
     const r = (version: string, seenMs: number) => ({ service: 'svc', environment: 'prod', version, resource: { a: 1 }, seenMs });
     storage.recordSeen([r('unversioned', 1), r('1', 200)]);
@@ -381,15 +423,37 @@ describe('Regression data', () => {
     storage.saveRequests([req(1, { startMs: 10 }), req(2, { startMs: 20 }), req(3, { startMs: 500 })]);
     storage.saveSignal({ id: 'a', timestamp: 10, type: 'metric', source: 's', data: {} });
     storage.saveSignal({ id: 'b', timestamp: 990, type: 'metric', source: 's', data: {} });
+    const agent = (traceId: string, startTime: number) =>
+      storage.saveAgentTrace({ traceId, agentId: 'a', goal: 'g', model: 'm', spans: [{ startTime }] } as any);
+    agent('old', 10); // agent traces can hold prompt content: they age out with requests (M8)
+    agent('new', 990);
     storage.recordSeen([{ service: 'svc', environment: 'prod', version: '1', resource: {}, seenMs: 1 }]);
     storage.saveIncident(makeIncident({ id: 'INC-0001', timestamp: 1 }));
     const r = storage.prune(1000, { spanRetentionMs: 500, retentionMs: 900, batch: 2 });
-    expect(r).toEqual({ spans: 3, requests: 2, signals: 1 });
+    expect(r).toEqual({ spans: 3, requests: 2, signals: 1, agentTraces: 1, more: false });
     expect(count('spans')).toBe(1);
     expect(count('requests')).toBe(1);
     expect(count('signals')).toBe(1);
+    expect(storage.listAgentTraces().map((a) => a.traceId)).toEqual(['new']);
     expect(storage.listDeploys()).toHaveLength(1);
     expect(storage.listIncidents()).toHaveLength(1);
+  });
+
+  it('prune stops after maxBatches and says more remains; repeated calls finish the job (I6)', () => {
+    storage.insertSpans([1, 2, 3, 4, 5].map((i) => span(i, { startMs: i })));
+    storage.saveRequests([1, 2, 3, 4, 5].map((i) => req(i, { startMs: i })));
+    const opts = { spanRetentionMs: 500, retentionMs: 500, batch: 2, maxBatches: 3 };
+    const first = storage.prune(1000, opts);
+    expect(first).toEqual({ spans: 5, requests: 0, signals: 0, agentTraces: 0, more: true });
+    const deleted = [5];
+    for (let r = first; r.more && deleted.length < 10;) {
+      r = storage.prune(1000, opts);
+      deleted.push(r.spans + r.requests + r.signals + r.agentTraces);
+    }
+    expect(Math.max(...deleted)).toBeLessThanOrEqual(6);
+    expect(deleted.reduce((a, b) => a + b)).toBe(10);
+    expect(count('spans') + count('requests')).toBe(0);
+    expect(planOf(() => storage.prune(1000, opts))).not.toMatch(/SCAN (spans|requests|signals|agent_traces)/);
   });
 
   it('prune terminates for batch 0 and -1', () => {

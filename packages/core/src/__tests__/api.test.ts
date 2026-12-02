@@ -26,7 +26,7 @@ let base: string;
 let traceId: string;
 const dirs: string[] = [];
 
-async function start(opts: { token?: string; webDir?: string } = {}) {
+async function start(opts: { token?: string; webDir?: string; minRequests?: number } = {}) {
   server = createApiApp(t.storage, opts).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -107,6 +107,42 @@ it('reports the version currently serving after a rollback, not the newest deplo
   await start();
   const s = await (await get('/api/status')).json();
   expect(s.services.find((x: any) => x.service === 'checkout').latestDeploy).toMatchObject({ version: '816', verdict: 'watching' });
+});
+
+it('computes /api/status at most once per 10 s however often it is polled', async () => {
+  await start();
+  const active = jest.spyOn(t.storage, 'activeServices');
+  const now = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+  try {
+    const first = await (await get('/api/status')).json();
+    expect(await (await get('/api/status')).json()).toEqual(first);
+    expect(active).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(NOW + 10_000);
+    await get('/api/status');
+    expect(active).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('limits /api/deploys (default 50, at most 500) and reads checks only for the deploys it returns', async () => {
+  for (let i = 0; i < 60; i++) t.storage.recordSeen([{ service: 'svc', environment: 'default', version: `v${i}`, resource: {}, seenMs: NOW + i }]);
+  await start();
+  const checks = jest.spyOn(t.storage, 'listDeployChecks');
+  const all = await (await get('/api/deploys')).json();
+  expect(all).toHaveLength(50);
+  expect(all[0].version).toBe('v59');
+  expect(checks).toHaveBeenCalledTimes(50);
+  expect(await (await get('/api/deploys?limit=5')).json()).toHaveLength(5);
+  expect(await (await get('/api/deploys?limit=9999')).json()).toHaveLength(62);
+  expect(await (await get('/api/deploys?limit=abc')).json()).toHaveLength(50);
+});
+
+it('compares with the configured minimum requests, like the watcher', async () => {
+  await start({ minRequests: 400 });
+  const r = await get('/api/compare?service=checkout&endpoint=POST%20/checkout');
+  expect(r.status).toBe(400);
+  expect((await r.json()).error).toBe('Not enough requests: 300 on 817 (need 400)');
 });
 
 it('serves incidents and notes', async () => {

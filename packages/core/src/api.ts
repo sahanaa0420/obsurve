@@ -27,13 +27,14 @@ export function deployVerdict(checks: DeployCheckRow[]): Verdict {
 }
 
 const DAY = 24 * 3_600_000;
+const STATUS_TTL_MS = 10_000;
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 
 /**
  * JSON API used by the web UI, optionally token-protected, plus the built UI when `webDir` has an index.html.
  * Agent traces are re-analysed on read with the same LoopDetector that `loop agent:analyze` uses.
  */
-export function createApiApp(storage: Storage, opts: { token?: string; webDir?: string } = {}): express.Application {
+export function createApiApp(storage: Storage, opts: { token?: string; webDir?: string; minRequests?: number } = {}): express.Application {
   const app = express();
   const loopDetector = new LoopDetector();
   const pricing = loadPricing();
@@ -70,14 +71,17 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
     return best;
   };
 
+  // UI tabs poll this: one computation per 10 s however many pollers, so polling can't stack database work
+  let status: { atMs: number; body: StatusResponse } | undefined;
   route('/api/status', (): StatusResponse => {
     const now = Date.now();
+    if (status && now - status.atMs < STATUS_TTL_MS) return status.body;
     const deploys = storage.listDeploys(); // newest first
     const open = storage.listIncidents(100, { status: 'open' });
     // no "not open" filter in storage: take 10 of each closed status, newest 10 overall
     const recent = [...storage.listIncidents(10, { status: 'fixed' }), ...storage.listIncidents(10, { status: 'rolled_back' })]
       .sort((a, b) => b.timestamp - a.timestamp).slice(0, 10);
-    return {
+    const body: StatusResponse = {
       services: storage.activeServices(now - DAY).map((s) => {
         const mine = deploys.filter((x) => x.service === s.service && x.environment === s.environment);
         const version = servingVersion(s.service, s.environment);
@@ -89,8 +93,14 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
       }),
       incidents: [...open, ...recent].map(incidentSummary),
     };
+    status = { atMs: now, body };
+    return body;
   });
-  route('/api/deploys', (req) => storage.listDeploys({ service: str(req.query.service) }).map(deployWithChecks));
+  route('/api/deploys', (req) => {
+    const n = Number(req.query.limit);
+    const limit = Number.isInteger(n) && n >= 1 ? Math.min(n, 500) : 50;
+    return storage.listDeploys({ service: str(req.query.service), limit }).map(deployWithChecks);
+  });
   route('/api/incidents', () => storage.listIncidents().map(incidentSummary));
   route('/api/incidents/:id', (req, res) => {
     const incident = storage.getIncident(req.params.id as string);
@@ -125,7 +135,7 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
     try {
       res.json(loadComparison(storage, {
         service, environment: str(q.environment), endpoint: str(q.endpoint),
-        baseline: str(q.baseline), candidate: str(q.candidate), sinceMs,
+        baseline: str(q.baseline), candidate: str(q.candidate), sinceMs, minRequests: opts.minRequests,
       }));
     } catch (error) {
       if (error instanceof UserError) return void res.status(400).json({ error: error.message });
