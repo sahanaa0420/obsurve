@@ -185,12 +185,36 @@ describe('OTLPReceiver', () => {
       expect(storage.getTraceSpans(['t1'])).toHaveLength(2);
     });
 
-    it('skips flag evaluations with no variant or value', async () => {
-      const ev = { name: 'feature_flag', attributes: [kv('feature_flag.key', 'k')] };
+    it('skips flag evaluations with no variant/value or a non-string key; records valid ones', async () => {
+      const fl = (attrs: any[]) => ({ name: 'feature_flag', attributes: attrs });
+      const events: any[] = [
+        fl([kv('feature_flag.key', 'k')]),
+        fl([{ key: 'feature_flag.key', value: { intValue: 5 } }, kv('feature_flag.variant', 'v')]),
+        fl([kv('feature_flag.key', 'ok'), kv('feature_flag.variant', 'on')]),
+        null,
+      ];
       await receiver.ingestTraces({ resourceSpans: [{ resource: res('checkout', '1'), scopeSpans: [{ spans: [
-        { traceId: 't4', spanId: 'a', name: 'x', startTimeUnixNano: nanos(T), endTimeUnixNano: nanos(T + 1), events: [ev] },
+        { traceId: 't4', spanId: 'a', name: 'x', startTimeUnixNano: nanos(T), endTimeUnixNano: nanos(T + 1), events },
       ] }] }] });
-      expect(storage.flagVariants('checkout', 'prod', '1')).toEqual({});
+      expect(storage.flagVariants('checkout', 'prod', '1')).toEqual({ ok: { on: 1 } });
+      expect(storage.getTraceSpans(['t4'])[0].events).toHaveLength(3);
+    });
+
+    it('tolerates null metrics, data points and log records', async () => {
+      await receiver.start();
+      const base = `http://127.0.0.1:${receiver.getPort()}`;
+      const send = (path: string, body: unknown) => fetch(`${base}${path}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const m = await send('/v1/metrics', { resourceMetrics: [{ scopeMetrics: [{ metrics: [
+        null, { name: 'g', gauge: { dataPoints: [null, { timeUnixNano: '1000000000', asDouble: 1 }] } },
+      ] }] }] });
+      expect(m.status).toBe(200);
+      expect(storage.getSignals('metric', 10)).toHaveLength(1);
+      const l = await send('/v1/logs', { resourceLogs: [{ scopeLogs: [{ logRecords: [
+        null, { timeUnixNano: '1000000000', body: { stringValue: 'hi' } },
+      ] }] }] });
+      expect(l.status).toBe(200);
+      expect(storage.getSignals('log', 10)).toHaveLength(1);
     });
 
     it('uses now for start and end when start is missing', async () => {

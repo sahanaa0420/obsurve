@@ -262,7 +262,7 @@ export class OTLPReceiver {
           const attrs = this.parseAttributes(span.attributes);
           const name = String(span.name ?? '');
           const entry = isEntrySpan(parentSpanId, kind);
-          const events = (Array.isArray(span.events) ? span.events : []).map((e: any) => ({
+          const events = (Array.isArray(span.events) ? span.events : []).filter((e: any) => e && typeof e === 'object').map((e: any) => ({
             name: String(e?.name ?? ''),
             timestamp: nanosToMillis(e?.timeUnixNano),
             attributes: this.parseAttributes(e?.attributes),
@@ -286,14 +286,14 @@ export class OTLPReceiver {
             if (ev.name !== 'feature_flag.evaluation' && ev.name !== 'feature_flag') continue;
             const a = ev.attributes;
             const key = a['feature_flag.key'];
-            if (key === undefined) continue;
+            if (typeof key !== 'string' || !key) continue;
             const raw = a['feature_flag.result.variant'] ?? a['feature_flag.variant'] ?? a['feature_flag.result.value'];
             if (raw === undefined || raw === null) continue;
             const variant = String(raw);
-            const fk = `${idKey}\0${String(key)}\0${String(variant)}`;
+            const fk = `${idKey}\0${key}\0${variant}`;
             const f = flags.get(fk);
             if (f) f.count++;
-            else flags.set(fk, { ...id, key: String(key), variant: String(variant), count: 1 });
+            else flags.set(fk, { ...id, key, variant: String(variant), count: 1 });
           }
         }
       }
@@ -440,9 +440,11 @@ export class OTLPReceiver {
       for (const scopeMetric of resourceMetric.scopeMetrics || []) {
         if (!scopeMetric || typeof scopeMetric !== 'object') continue;
         for (const metric of scopeMetric.metrics || []) {
+          if (!metric || typeof metric !== 'object') continue;
           for (const kind of METRIC_KINDS) {
             const points = (metric[kind]?.dataPoints || []) as Array<OTLPNumberPoint & OTLPDistributionPoint>;
-            for (const point of points) {
+            for (const point of Array.isArray(points) ? points : []) {
+              if (!point || typeof point !== 'object') continue;
               const timestamp = nanosToMillis(point.timeUnixNano) ?? Date.now();
               const attributes = this.applyFirewall(metric.name, this.parseAttributes(point.attributes), timestamp);
               if (!attributes) continue;
@@ -484,6 +486,7 @@ export class OTLPReceiver {
       for (const scopeLog of resourceLog.scopeLogs || []) {
         if (!scopeLog || typeof scopeLog !== 'object') continue;
         for (const logRecord of scopeLog.logRecords || []) {
+          if (!logRecord || typeof logRecord !== 'object') continue;
           const timestamp = nanosToMillis(logRecord.timeUnixNano) ?? Date.now();
           const attributes = this.applyFirewall(
             `log:${resourceAttrs['service.name'] ?? 'unknown'}`,
