@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { authMiddleware } from './auth';
 import { Storage } from './storage';
 import { Signal, AgentTrace, AgentSpan, SpanRow } from './types';
-import { cleanResource, entryEndpoint, isEntrySpan, resourceIdentity, spanCategory } from './span-meta';
+import { text, cleanResource, entryEndpoint, isEntrySpan, resourceIdentity, spanCategory } from './span-meta';
 import { CardinalityFirewall } from './firewall';
 import { LoopDetector } from './loop-detector';
 import { loadPricing } from './pricing';
@@ -106,7 +106,7 @@ export interface OTLPReceiverOptions {
 const METRIC_KINDS = ['gauge', 'sum', 'histogram', 'exponentialHistogram', 'summary'] as const;
 
 function toNumber(value: number | string | undefined): number | undefined {
-  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
   const n = typeof value === 'number' ? value : Number(value);
   return Number.isNaN(n) && value !== 'NaN' ? undefined : n;
 }
@@ -124,8 +124,8 @@ const MAX_VALUE_DEPTH = 32; // nested array/kvlist values deeper than this are d
 
 function anyValueToJs(v: OTLPAnyValue | undefined, depth = 0): unknown {
   if (!v || depth > MAX_VALUE_DEPTH) return undefined;
-  if (v.stringValue !== undefined) return v.stringValue;
-  if (v.boolValue !== undefined) return v.boolValue;
+  if (typeof v.stringValue === 'string') return v.stringValue;
+  if (typeof v.boolValue === 'boolean') return v.boolValue;
   if (v.intValue !== undefined) return toNumber(v.intValue);
   if (v.doubleValue !== undefined) return toNumber(v.doubleValue);
   if (v.arrayValue) return list(v.arrayValue.values).map((x) => anyValueToJs(x, depth + 1));
@@ -134,7 +134,7 @@ function anyValueToJs(v: OTLPAnyValue | undefined, depth = 0): unknown {
     for (const kv of list(v.kvlistValue.values)) if (typeof kv?.key === 'string') obj[kv.key] = anyValueToJs(kv.value, depth + 1);
     return obj;
   }
-  if (v.bytesValue !== undefined) return v.bytesValue;
+  if (typeof v.bytesValue === 'string') return v.bytesValue;
   return undefined;
 }
 
@@ -260,13 +260,13 @@ export class OTLPReceiver {
           const end = nanosToMillis(span.endTimeUnixNano);
           const startMs = start ?? now;
           const endMs = start === undefined ? now : (end ?? start);
-          const kind = Number(span.kind) || 0;
+          const kind = toNumber(span.kind) || 0;
           const parentSpanId = typeof span.parentSpanId === 'string' && span.parentSpanId ? span.parentSpanId : undefined;
           const attrs = this.parseAttributes(span.attributes);
-          const name = String(span.name ?? '');
+          const name = text(span.name);
           const entry = isEntrySpan(parentSpanId, kind);
           const events = list(span.events).filter((e: any) => e && typeof e === 'object').map((e: any) => ({
-            name: String(e?.name ?? ''),
+            name: text(e?.name),
             timestamp: nanosToMillis(e?.timeUnixNano),
             attributes: this.parseAttributes(e?.attributes),
           }));
@@ -292,11 +292,12 @@ export class OTLPReceiver {
             if (typeof key !== 'string' || !key) continue;
             const raw = a['feature_flag.result.variant'] ?? a['feature_flag.variant'] ?? a['feature_flag.result.value'];
             if (raw === undefined || raw === null) continue;
-            const variant = String(raw);
+            const variant = text(raw);
+            if (!variant) continue;
             const fk = `${idKey}\0${key}\0${variant}`;
             const f = flags.get(fk);
             if (f) f.count++;
-            else flags.set(fk, { ...id, key, variant: String(variant), count: 1 });
+            else flags.set(fk, { ...id, key, variant, count: 1 });
           }
         }
       }
@@ -331,22 +332,22 @@ export class OTLPReceiver {
     const spansById = new Map<string, AgentSpan>((existing?.spans || []).map((s) => [s.spanId, s]));
     for (const { span } of incoming) {
       const attrs = this.parseAttributes(span.attributes);
-      const inputTokens = Number(attrs['gen_ai.usage.input_tokens']) || 0;
-      const outputTokens = Number(attrs['gen_ai.usage.output_tokens']) || 0;
+      const inputTokens = toNumber(attrs['gen_ai.usage.input_tokens'] as any) || 0;
+      const outputTokens = toNumber(attrs['gen_ai.usage.output_tokens'] as any) || 0;
       const spanModel = attrs['gen_ai.response.model'] || attrs['gen_ai.request.model'];
       const start = nanosToMillis(span.startTimeUnixNano) ?? 0;
       spansById.set(span.spanId, {
         spanId: span.spanId,
         parentSpanId: typeof span.parentSpanId === 'string' && span.parentSpanId ? span.parentSpanId : undefined,
-        name: span.name,
-        type: this.inferSpanType(span.name, attrs),
+        name: text(span.name),
+        type: this.inferSpanType(text(span.name), attrs),
         startTime: start,
         endTime: nanosToMillis(span.endTimeUnixNano) ?? start,
         attributes: attrs,
         tokens: inputTokens + outputTokens,
         inputTokens,
         outputTokens,
-        model: spanModel ? String(spanModel) : undefined,
+        model: text(spanModel) || undefined,
       });
     }
     // ponytail: a hostile trace could carry unbounded spans; keep the earliest 10,000 by start time (analysis is then partial).
@@ -361,10 +362,10 @@ export class OTLPReceiver {
 
     const agentTrace: AgentTrace = {
       traceId,
-      agentId: rootIncoming?.resourceAttrs['service.name'] || existing?.agentId || incoming[0].resourceAttrs['service.name'] || 'unknown',
-      goal: (rootAttrs && (rootAttrs['agent.goal'] || rootIncoming!.span.name)) || existing?.goal || agentSpans[0].name,
+      agentId: text(rootIncoming?.resourceAttrs['service.name']) || existing?.agentId || text(incoming[0].resourceAttrs['service.name']) || 'unknown',
+      goal: (rootAttrs && text(rootAttrs['agent.goal']) || text(rootIncoming!.span.name)) || existing?.goal || agentSpans[0].name,
       plan: existing?.plan || [],
-      model: String(model || anyModel || 'unknown'),
+      model: text(model || anyModel, 'unknown') || 'unknown',
       spans: agentSpans,
       metrics: { totalTokens: 0, totalCost: 0, wastedTokens: 0, wastedCost: 0, duration: 0 },
       loops: [],
@@ -377,7 +378,7 @@ export class OTLPReceiver {
   private inferSpanType(name: string, attrs: Record<string, any>): AgentSpan['type'] {
     // GenAI semconv span names are "<operation> <target>", e.g. "invoke_agent research-agent",
     // "execute_tool calculator": the leading operation decides, not words in the target.
-    const operation = String(attrs['gen_ai.operation.name'] || name.trim().split(/\s+/)[0]).toLowerCase();
+    const operation = (text(attrs['gen_ai.operation.name']) || name.trim().split(/\s+/)[0]).toLowerCase();
     switch (operation) {
       case 'invoke_agent':
       case 'create_agent':
@@ -484,7 +485,7 @@ export class OTLPReceiver {
           if (!logRecord || typeof logRecord !== 'object') continue;
           const timestamp = nanosToMillis(logRecord.timeUnixNano) ?? Date.now();
           const attributes = this.applyFirewall(
-            `log:${resourceAttrs['service.name'] ?? 'unknown'}`,
+            `log:${text(resourceAttrs['service.name'], 'unknown')}`,
             this.parseAttributes(logRecord.attributes),
             timestamp,
           );

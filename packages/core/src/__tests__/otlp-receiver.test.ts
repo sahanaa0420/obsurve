@@ -185,6 +185,34 @@ describe('OTLPReceiver', () => {
       expect(storage.getTraceSpans(['t1'])).toHaveLength(2);
     });
 
+    describe('mistyped scalars never fail the export', () => {
+      const bad = { toString: 1 };
+      const DEEP = '__DEEP__'; // swapped for a 20,000-deep array after serialising (JSON.stringify itself would overflow)
+      const badSpan = (extra: any) => ({ traceId: 't1', spanId: 'bad', name: 'x', kind: 1, startTimeUnixNano: nanos(T), endTimeUnixNano: nanos(T + 1), ...extra });
+      const flagEv = (key: unknown, variant: unknown) => ({ name: 'feature_flag', attributes: [
+        { key: 'feature_flag.key', value: { stringValue: key } }, { key: 'feature_flag.variant', value: { stringValue: variant } }] });
+      const cases: Array<[string, (b: any) => void]> = [
+        ['object startTimeUnixNano', (b) => b.resourceSpans[0].scopeSpans[0].spans.push(badSpan({ startTimeUnixNano: bad }))],
+        ['deeply nested stringValue', (b) => b.resourceSpans[0].scopeSpans[0].spans.push(badSpan({ attributes: [{ key: 'a', value: { stringValue: DEEP } }] }))],
+        ['object span name', (b) => b.resourceSpans[0].scopeSpans[0].spans.push(badSpan({ name: bad }))],
+        ['object event name', (b) => b.resourceSpans[0].scopeSpans[0].spans.push(badSpan({ events: [{ name: bad }] }))],
+        ['object service.name', (b) => b.resourceSpans[0].resource.attributes.push({ key: 'service.name', value: { stringValue: bad } })],
+        ['object feature_flag key/variant', (b) => b.resourceSpans[0].scopeSpans[0].spans.push(
+          badSpan({ events: [flagEv(bad, 'on'), flagEv('k', bad)] }))],
+      ];
+      it.each(cases)('%s', async (_n, mutate) => {
+        const body: any = traceBody('1');
+        mutate(body);
+        await receiver.start();
+        const r = await fetch(`http://127.0.0.1:${receiver.getPort()}/v1/traces`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body).replace(`"${DEEP}"`, '['.repeat(20_000) + ']'.repeat(20_000)) });
+        expect(r.status).toBe(200);
+        const ids = storage.getTraceSpans(['t1']).map((s) => s.spanId);
+        expect(ids).toEqual(expect.arrayContaining(['root', 'c1']));
+      });
+    });
+
     it('skips flag evaluations with no variant/value or a non-string key; records valid ones', async () => {
       const fl = (attrs: any[]) => ({ name: 'feature_flag', attributes: attrs });
       const events: any[] = [
