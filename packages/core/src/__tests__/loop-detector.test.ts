@@ -227,5 +227,46 @@ describe('LoopDetector', () => {
       detector.calculateMetrics(t, table);
       expect(t.spans.map(s => s.spanId)).toEqual(['l-2', 'l-0', 'l-1']);
     });
+
+    it('handles a 100,000-span growing trace in O(n)', () => {
+      const t = mk(Array.from({ length: 100000 }, (_, i) => llm(i, 1000 + i)));
+      const t0 = Date.now();
+      detector.calculateMetrics(t, table);
+      expect(Date.now() - t0).toBeLessThan(1000);
+      expect(t.loops.filter(l => l.type === 'context_explosion')).toHaveLength(1);
+      expect(t.loops[0].iterations).toBe(100000);
+    });
+
+    it('does not flag growth under 3x or under 20k', () => {
+      expect(detector.detect(mk([10000, 15000, 20000, 25000].map((n, i) => llm(i, n))))).toEqual([]);
+      expect(detector.detect(mk([2000, 4000, 8000, 16000].map((n, i) => llm(i, n))))).toEqual([]);
+    });
+
+    it('counts a span in a tool loop and an explosion run once, with proportional wasted cost', () => {
+      const spans = [5000, 9000, 14000, 22000].map((n, i) => ({ ...llm(i, n), type: 'execute_tool' as const, attributes: { tool_name: 'x', arguments: {} } }));
+      const t = mk(spans);
+      detector.calculateMetrics(t, table);
+      expect(t.loops.map(l => l.type).sort()).toEqual(['context_explosion', 'tool_call']);
+      // tool loop wastes spans 1..3 whole (45000); explosion adds nothing new
+      expect(t.metrics.wastedTokens).toBe(45000);
+      expect(t.metrics.wastedCost).toBeCloseTo(45000 / 1e6, 9);
+    });
+
+    it('prices wasted cost proportionally to wasted tokens', () => {
+      const t = mk([5000, 9000, 14000, 22000].map((n, i) => llm(i, n, 1000)));
+      detector.calculateMetrics(t, table);
+      const l = t.loops.find(x => x.type === 'context_explosion')!;
+      expect(l.wastedTokens).toBe(30000);
+      // span i wasted w_i of tokens_i: cost_i*w_i/tokens_i, cost_i = in*1e-6 + out*2e-6
+      const exp = [[9000, 4000], [14000, 9000], [22000, 17000]].reduce((a, [n, w]) => a + ((n * 1 + 1000 * 2) / 1e6) * (w / (n + 1000)), 0);
+      expect(t.metrics.wastedCost).toBeCloseTo(exp, 9);
+    });
+
+    it('uses the span model attribute over the trace model', () => {
+      const s = { ...llm(0, 1000, 500), model: 'm' };
+      const t = mk([s], 'mystery');
+      detector.calculateMetrics(t, table);
+      expect(t.metrics.totalCost).toBeCloseTo(0.002, 9);
+    });
   });
 });

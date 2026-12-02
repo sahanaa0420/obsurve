@@ -372,6 +372,18 @@ describe('OTLPReceiver', () => {
     });
   });
 
+  it('caps a huge agent trace at 10,000 spans (earliest kept)', async () => {
+    const spans = Array.from({ length: 10050 }, (_, i) => ({
+      traceId: 'trace-big', spanId: `s${i}`, name: `step ${i}`, kind: 1,
+      startTimeUnixNano: String((1000 + i) * 1000000), endTimeUnixNano: String((1001 + i) * 1000000),
+      attributes: [{ key: 'gen_ai.usage.input_tokens', value: { intValue: 10 } }],
+    }));
+    await (receiver as any).processTraces({ resourceSpans: [{ resource: { attributes: [] }, scopeSpans: [{ spans }] }] });
+    const trace = storage.getAgentTrace('trace-big')!;
+    expect(trace.spans).toHaveLength(10000);
+    expect(trace.spans[0].spanId).toBe('s0');
+  });
+
   describe('Span Type Inference', () => {
     it('should infer plan span type', () => {
       const type = (receiver as any).inferSpanType('plan step', {});

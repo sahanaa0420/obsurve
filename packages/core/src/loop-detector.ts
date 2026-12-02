@@ -109,13 +109,14 @@ export class LoopDetector {
   private detectContextExplosion(trace: AgentTrace): Loop[] {
     // Longest run of strictly growing prompt (input) sizes across LLM calls, in start order.
     const calls = trace.spans.filter(s => (s.inputTokens || 0) > 0).sort((a, b) => a.startTime - b.startTime);
-    let best: AgentSpan[] = [];
-    let run: AgentSpan[] = [];
-    for (const span of calls) {
-      run = run.length && span.inputTokens! > run[run.length - 1].inputTokens! ? [...run, span] : [span];
-      if (run.length > best.length) best = run;
+    // O(n): track the run as [runStart, i], never copy it.
+    let bestStart = 0, bestLen = 0, runStart = 0;
+    for (let i = 0; i < calls.length; i++) {
+      if (i > 0 && calls[i].inputTokens! <= calls[i - 1].inputTokens!) runStart = i;
+      if (i - runStart + 1 > bestLen) { bestLen = i - runStart + 1; bestStart = runStart; }
     }
-    if (best.length < 3) return [];
+    if (bestLen < 3) return [];
+    const best = calls.slice(bestStart, bestStart + bestLen);
     const first = best[0].inputTokens!;
     const last = best[best.length - 1].inputTokens!;
     if (last < 20000 || last < 3 * first) return [];

@@ -41,8 +41,8 @@ export async function agentCommand(action: string, traceId: string) {
       ['Total Spans', trace.spans.length.toString()],
       ['Total Tokens', trace.metrics.totalTokens.toLocaleString()],
       ['Wasted Tokens', chalk.red(trace.metrics.wastedTokens.toLocaleString())],
-      ['Total Cost', trace.metrics.totalCost === null ? 'unknown' : `$${trace.metrics.totalCost.toFixed(4)}`],
-      ['Wasted Cost', chalk.red(trace.metrics.wastedCost === null ? 'unknown' : `$${trace.metrics.wastedCost.toFixed(4)}`)],
+      ['Total Cost', trace.metrics.totalCost === null ? 'cost unknown' : `$${trace.metrics.totalCost.toFixed(4)}`],
+      ['Wasted Cost', chalk.red(trace.metrics.wastedCost === null ? 'cost unknown' : `$${trace.metrics.wastedCost.toFixed(4)}`)],
       ['Efficiency', `${Math.round((1 - trace.metrics.wastedTokens / trace.metrics.totalTokens) * 100)}%`]
     );
 

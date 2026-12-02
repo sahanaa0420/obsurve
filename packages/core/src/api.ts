@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Storage } from './storage';
 import { LoopDetector } from './loop-detector';
+import { loadPricing } from './pricing';
 import { authMiddleware } from './auth';
 import { loadComparison, UserError } from './compare';
 import { enrichSimilar, incidentSummary, SimilarDetail } from './incident';
@@ -35,6 +36,7 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== 
 export function createApiApp(storage: Storage, opts: { token?: string; webDir?: string } = {}): express.Application {
   const app = express();
   const loopDetector = new LoopDetector();
+  const pricing = loadPricing();
   const auth = authMiddleware(opts.token, true);
 
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'obsurve-api' }));
@@ -138,7 +140,7 @@ export function createApiApp(storage: Storage, opts: { token?: string; webDir?: 
   });
   route('/api/traces', () =>
     storage.listAgentTraces().map((trace) => {
-      loopDetector.calculateMetrics(trace);
+      loopDetector.calculateMetrics(trace, pricing);
       return trace;
     }),
   );

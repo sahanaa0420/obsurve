@@ -6,6 +6,7 @@ import { Signal, AgentTrace, AgentSpan, SpanRow } from './types';
 import { cleanResource, entryEndpoint, isEntrySpan, resourceIdentity, spanCategory } from './span-meta';
 import { CardinalityFirewall } from './firewall';
 import { LoopDetector } from './loop-detector';
+import { loadPricing } from './pricing';
 import { decodeOtlpProtobuf, OtlpSignal } from './otlp-proto';
 
 /** OTLP/JSON AnyValue (int64 values may arrive as numbers or decimal strings). */
@@ -131,6 +132,8 @@ function anyValueToJs(v: OTLPAnyValue | undefined): unknown {
   return undefined;
 }
 
+const MAX_AGENT_SPANS = 10_000;
+
 export class OTLPReceiver {
   private app: express.Application;
   private storage: Storage;
@@ -140,6 +143,7 @@ export class OTLPReceiver {
   private server?: import('http').Server;
   private firewall = new CardinalityFirewall();
   private loopDetector = new LoopDetector();
+  private pricing = loadPricing();
 
   constructor(storage: Storage, port: number = 4318, options: OTLPReceiverOptions = {}) {
     this.storage = storage;
@@ -345,7 +349,8 @@ export class OTLPReceiver {
         model: spanModel ? String(spanModel) : undefined,
       });
     }
-    const agentSpans = [...spansById.values()].sort((a, b) => a.startTime - b.startTime);
+    // ponytail: a hostile trace could carry unbounded spans; keep the earliest 10,000 by start time (analysis is then partial).
+    const agentSpans = [...spansById.values()].sort((a, b) => a.startTime - b.startTime).slice(0, MAX_AGENT_SPANS);
 
     const rootIncoming = incoming.find(({ span }) => !span.parentSpanId);
     const rootAttrs = rootIncoming ? this.parseAttributes(rootIncoming.span.attributes) : undefined;
@@ -365,7 +370,7 @@ export class OTLPReceiver {
       loops: [],
     };
     // Same analysis `loop agent:analyze` performs, so stored and re-analysed numbers agree.
-    this.loopDetector.calculateMetrics(agentTrace);
+    this.loopDetector.calculateMetrics(agentTrace, this.pricing);
     this.storage.saveAgentTrace(agentTrace);
   }
 

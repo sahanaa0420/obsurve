@@ -6,6 +6,7 @@ import { DEFAULT_PRICING, loadPricing, priceFor } from '../pricing';
 describe('pricing', () => {
   it('picks the longest prefix and handles dated suffixes', () => {
     expect(priceFor('gpt-4o-mini-2024-07-18', DEFAULT_PRICING)).toEqual(DEFAULT_PRICING['gpt-4o-mini']);
+    expect(priceFor('claude-haiku-4-5-20251001', DEFAULT_PRICING)).toEqual(DEFAULT_PRICING['claude-haiku-4-5']);
     expect(priceFor('GPT-4o', DEFAULT_PRICING)).toEqual(DEFAULT_PRICING['gpt-4o']);
   });
   it('returns null for unknown models and look-alikes', () => {
