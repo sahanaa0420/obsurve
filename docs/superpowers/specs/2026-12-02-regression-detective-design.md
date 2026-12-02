@@ -83,7 +83,7 @@ Two tiers so analysis stays fast and storage stays bounded:
 - `incidents` table keeps its columns; the richer incident lives in the JSON `data` column. Sequential ids `INC-0001`. An incident **freezes** what it needs to stay useful after retention: the baseline sample (≤ 2,000 durations + error flags), per-operation baseline stats, and the spans of its example traces. Verification and `why` on an incident work after raw data is gone.
 - Ingest writes each OTLP export request in one transaction.
 - Delete unused tables/code: `snapshots`, `hypotheses`, `cardinality_reports`, `MigrationRunner`. Schema version tracked with `PRAGMA user_version`; old DBs keep working (new tables created if missing; old trace rows in `signals` are ignored).
-- Retention pruning runs hourly in bounded `DELETE ... LIMIT`-style batches (by rowid ranges) so it never stalls ingest. Deploys, flags and incidents are kept.
+- Retention pruning runs a few small rowid batches per watcher tick under a time budget (and yields between them) so it never stalls ingest; profiling likewise runs in batches under a per-tick time budget. Deploys, flags and incidents are kept; agent traces follow the request retention.
 
 ### Ingest additions (in the existing OTLP receiver)
 
@@ -132,7 +132,7 @@ Every 30 s (configurable), after profiling settled requests, for each deploy fir
   - If regressed and no open incident exists for (service, env, endpoint, candidate version): run the comparison engine, create an incident (severity from magnitude: p95 ×≥3 or error +10pp → critical, ×≥2 or +5pp → high, else medium), compute fingerprint + similar incidents, send webhook.
   - Deploy check results stored per endpoint (`watching`, `healthy`, `regressed`, `insufficient_data`) for the UI and `loop status`.
 - **Verification** (no version ordering needed; version strings are often SHAs): an open incident is checked once the bad version has stopped serving that endpoint, meaning it is absent from the endpoint's newest 200 requests (data time, so replayed data and clock skew behave) while ≥ `minRequests` newer requests exist. The requests now being served are compared with the incident's **frozen baseline**:
-  - Recovered (no regression by the same tests, and p95 within +10% of baseline) and now serving the baseline version → `rolled_back`.
+  - Recovered (no regression by the same tests, p95 within +10% of baseline, and error rate no more than 1 percentage point above baseline) and the dominant serving version is the baseline version → `rolled_back`.
   - Recovered on a different version → `fixed`, with confirmed causes = the findings whose operations returned to baseline levels.
   - Not recovered → stays `open` with a note "still regressed in <version>".
   While the bad version still serves traffic, the incident stays open.
@@ -142,7 +142,7 @@ Every 30 s (configurable), after profiling settled requests, for each deploy fir
 ### Incident Genome (learn)
 
 - Causal chain per incident: `deploy` → one node per finding (type = `<finding kind>:<category>`, e.g. `new_operation:redis`, `more_calls:postgresql`) → `latency_regression` / `error_regression`.
-- Existing `IncidentGenome` fingerprint + similarity reused. Similar incidents (> 0.5) are shown with their service, status and note.
+- Existing `IncidentGenome` fingerprint + similarity reused, comparing against past incidents excluding siblings from the same deploy (same service, environment and candidate version). Similar incidents (> 0.5) are shown with their service, status, fix version and latest note, resolved at read time.
 - `loop incident:note <id> <text>` (and API) records what the humans did ("reverted cache config"); shown on future matches.
 
 ### Notifications
@@ -199,3 +199,10 @@ Hardcoded hypothesizers and `Judge`, `snapshot.ts`, `diff.ts` (replaced by compa
 ## Left to the builder
 
 File/module boundaries inside `packages/core`, exact UI styling (keep the dark theme, make it sharp and readable), statistic implementation details, demo traffic shapes, exact CLI formatting, pricing table contents (must be dated and sourced).
+
+## Amendments during build (controller rulings)
+
+- Deploy verdict: `regressed` if any checked endpoint regressed; `healthy` if at least one endpoint is healthy and none regressed (endpoints without enough traffic are listed separately as not judged); otherwise `watching`, and "not judged" once the 24 h window has passed.
+- Agent-cost pricing matches a model only by exact name or name plus a date suffix; unlisted variants show "cost unknown".
+- `/api/status` reports the version currently serving most traffic (newest 200 requests), not the newest deploy, and is cached for 10 s.
+- Indexes back every hot query (no full-table scans or temp sorts on `requests`), guarded by a query-plan test.
