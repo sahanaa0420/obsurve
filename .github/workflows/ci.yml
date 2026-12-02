@@ -25,6 +25,9 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Demo
+        run: npm run build && node packages/cli/dist/index.js demo --no-serve
+
       - name: Run tests
         run: npm test
 

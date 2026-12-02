@@ -13,6 +13,7 @@
     "lint": "turbo run lint",
     "clean": "turbo run clean && rm -rf node_modules",
     "loop": "node packages/cli/dist/index.js",
+    "demo": "npm run build && node packages/cli/dist/index.js demo",
     "e2e": "bash scripts/e2e.sh"
   },
   "devDependencies": {

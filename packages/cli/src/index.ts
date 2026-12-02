@@ -9,6 +9,7 @@ import { deploysCommand } from './commands/deploys.js';
 import { setClientOptions } from './client.js';
 import chalk from 'chalk';
 import { serveCommand } from './commands/serve.js';
+import { demoCommand } from './commands/demo.js';
 
 const program = new Command();
 
@@ -28,6 +29,14 @@ program
   .option('--host <host>', 'bind address (default 127.0.0.1, env OBSURVE_HOST)')
   .option('--db <path>', 'database file (default ~/.obsurve/data.db, env OBSURVE_DB_PATH)')
   .action(serveCommand);
+
+program
+  .command('demo')
+  .description('Replay synthetic traffic through the real pipeline, then serve the UI on it')
+  .option('--no-serve', 'print the story and exit')
+  .option('--api-port <port>', 'API/UI port (default 8080)')
+  .option('--db <path>', 'demo database (default ~/.obsurve/demo.db; recreated each run)')
+  .action(demoCommand);
 
 program
   .command('status')
