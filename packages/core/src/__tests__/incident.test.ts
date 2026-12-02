@@ -49,6 +49,10 @@ it('grades severity', () => {
   expect(severityOf(lat(2.1))).toBe('high');
   expect(severityOf(lat(1.4))).toBe('medium');
   expect(severityOf(chk({ errorsRegressed: true, candidateErrorRate: 0.07 }))).toBe('high');
+  expect(severityOf(chk({ errorsRegressed: true, baselineErrorRate: 0.01, candidateErrorRate: 0.11 }))).toBe('critical');
+  expect(severityOf(chk({ errorsRegressed: true, baselineErrorRate: 0.1, candidateErrorRate: 0.2 }))).toBe('critical');
+  expect(severityOf(lat(3))).toBe('critical');
+  expect(severityOf(lat(2))).toBe('high');
 });
 
 it('titles, chains and freezes samples', async () => {
@@ -81,11 +85,35 @@ it('verifies fix, rollback and still-regressed', async () => {
   expect(fx.verification).toMatchObject({ atMs: 123, version: '818', status: 'fixed' });
   expect(fx.verification!.confirmed).toEqual(expect.arrayContaining(['redis GET cart', 'SELECT carts']));
   expect(verifyIncident(incident, b, 1).status).toBe('rolled_back');
-  expect(verifyIncident(incident, c, 1)).toEqual({ status: 'open', stillRegressedIn: '817' });
+  const slow818 = c.map((r) => ({ ...r, version: '818' }));
+  expect(verifyIncident(incident, slow818, 1)).toEqual({ status: 'open', stillRegressedIn: '818' });
 });
 
 it('treats a missing op as zero', () => {
   const z = { presence: 0, callsPerRequest: 0, perCallMs: 0, meanCriticalMs: 0, errorRate: 0 };
   const f = (kind: any, op: string) => ({ op, kind, category: 'x', impactMs: 0, share: 0, baseline: { ...z, callsPerRequest: 1, perCallMs: 5 }, candidate: z, slowShare: 0, fastShare: 0, summary: '' });
   expect(confirmedCauses([f('new_operation', 'a'), f('removed_operation', 'b'), f('slower_calls', 'c')], Object.create(null))).toEqual(['a', 'c']);
+});
+
+it('handles errors-only incidents', async () => {
+  const { analysis, b, c } = await setup('checkout');
+  const a = { ...analysis, check: chk({ errorsRegressed: true, baselineErrorRate: 0.01, candidateErrorRate: 0.07 }), findings: [] };
+  expect(incidentTitle(a)).toBe('checkout: POST /checkout errors up since 817 (1.0% → 7.0%)');
+  expect(causalChain(a).map((n) => n.type)).toEqual(['deploy', 'error_regression']);
+  const inc = buildIncident({ id: 'e', analysis: a, baseline: b, candidate: c, exampleSpans: { baseline: [], candidate: [] }, past: [] });
+  expect(inc).toMatchObject({ kind: 'errors', severity: 'high' });
+});
+
+it('does not match a different pattern', async () => {
+  const { analysis, incident, b, c } = await setup('checkout');
+  const other = buildIncident({ id: 'o', analysis: { ...analysis, findings: [] }, baseline: b, candidate: c, exampleSpans: { baseline: [], candidate: [] }, past: [incident] });
+  expect(other.similar.every((s) => s.similarity < 1)).toBe(true);
+  expect(other.fingerprint).not.toBe(incident.fingerprint);
+});
+
+it('confirms by kind', () => {
+  const z = { presence: 0, callsPerRequest: 0, perCallMs: 0, meanCriticalMs: 0, errorRate: 0 };
+  const f = (kind: any, op: string, baseline: any) => ({ op, kind, category: 'x', impactMs: 0, share: 0, baseline: { ...z, ...baseline }, candidate: z, slowShare: 0, fastShare: 0, summary: '' });
+  const now = Object.assign(Object.create(null), { m: { ...z, callsPerRequest: 6 }, e: { ...z, errorRate: 0.001 } });
+  expect(confirmedCauses([f('more_calls', 'm', { callsPerRequest: 1 }), f('new_errors', 'e', { errorRate: 0 })], now)).toEqual(['e']);
 });

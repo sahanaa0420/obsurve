@@ -10,8 +10,9 @@ const SAMPLE_CAP = 2000;
 export function severityOf(c: RegressionCheck): Incident['severity'] {
   const ratio = c.latencyRegressed ? c.candidateP95 / Math.max(c.baselineP95, 1) : 0;
   const rise = c.errorsRegressed ? c.candidateErrorRate - c.baselineErrorRate : 0;
-  if (ratio >= 3 || rise >= 0.1) return 'critical';
-  if (ratio >= 2 || rise >= 0.05) return 'high';
+  const E = 1e-9; // float slack so an exact 3x / 2x / 10pp / 5pp isn't missed
+  if (ratio >= 3 - E || rise >= 0.1 - E) return 'critical';
+  if (ratio >= 2 - E || rise >= 0.05 - E) return 'high';
   return 'medium';
 }
 
@@ -29,7 +30,7 @@ export function incidentTitle(a: Analysis): string {
 export function causalChain(a: Analysis): CausalNode[] {
   const kind = kindOf(a.check);
   const symptom: CausalNode = {
-    id: 'symptom', type: `${kind === 'latency+errors' ? 'latency_error' : kind}_regression`, description: incidentTitle(a), children: [], evidence: [],
+    id: 'symptom', type: { latency: 'latency_regression', errors: 'error_regression', 'latency+errors': 'latency_error_regression' }[kind], description: incidentTitle(a), children: [], evidence: [],
   };
   const causes = a.findings.filter((f) => f.kind !== 'removed_operation').map((f, i): CausalNode => ({
     id: `f${i}`, type: `${f.kind}:${f.category}`, description: f.summary, children: ['symptom'], evidence: [],
