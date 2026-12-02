@@ -1,76 +1,57 @@
 # Contributing to obsurve
 
-Thank you for your interest in contributing to obsurve! obsurve finds the operation behind a deploy regression.
+Thanks for your interest in obsurve. It finds the operation behind a deploy regression, and contributions of every size are welcome: bug reports, docs fixes, tests and features.
 
-## Getting Started
+New to the project? The [tutorial](docs/tutorial.md) is the fastest way to see what it does end to end, and `loop demo` replays a full regression story on synthetic data.
 
-### Prerequisites
+## Setup
 
-- Node.js 20+
-- npm 10+
-
-### Setup
+You need Node.js 20 or newer and npm 10 or newer.
 
 ```bash
-git clone https://github.com/yourusername/obsurve.git
+git clone https://github.com/sahanaa0420/obsurve.git
 cd obsurve
-npm install
+npm ci
 npm run build
 npm test
 ```
 
-### Project Structure
+## Project structure
 
 ```
 packages/
-  core/           # receiver, storage, analysis, watcher, API (CommonJS, jest)
-  cli/            # the `loop` command (ESM, commander)
-  web/            # UI served by `loop serve` (React/Vite, vitest)
-scripts/e2e.sh    # end-to-end run against real processes
+  core/                 # receiver, storage, analysis, watcher, API (CommonJS, jest)
+  cli/                  # the `loop` command (ESM, commander)
+  web/                  # UI served by `loop serve` (React/Vite, vitest)
+examples/node-express/  # example app with the official OpenTelemetry Node SDK
+scripts/e2e.sh          # end-to-end run against real processes
 ```
 
-## Development Workflow
+## Workflow
 
-1. **Fork** the repository
-2. **Create a branch**: `git checkout -b feature/my-feature`
-3. **Make changes** and add tests
-4. **Run tests**: `npm test`
-5. **Build**: `npm run build`
-6. **Run end to end**: `npm run e2e` (and `npm run demo` to see the output)
-7. **Commit**: Use clear, descriptive commit messages
-8. **Push** and create a **Pull Request**
+1. Fork the repository and create a branch: `git checkout -b my-change`.
+2. Make your change and add tests.
+3. Build and test: `npm run build && npm test`.
+4. Run end to end: `npm run e2e`. It uses a throw-away database and its own ports, so it never touches `~/.obsurve` or a running `loop serve`.
+5. Look at the result: `node packages/cli/dist/index.js demo` (`npm run demo` builds first).
+6. Open a pull request with a clear description of what changed and why.
 
-## Code Style
+CI runs the build, the tests, the end-to-end script, `demo --no-serve` and a Docker build on pull requests and pushes to `main`.
 
-- TypeScript with strict mode
-- Follow existing code patterns
-- Add JSDoc comments for public APIs
-- Keep functions focused and testable
+## Code guidelines
 
-## Testing
-
-- Write tests for new features
-- Run `npm test` before committing
-
-## Adding Features
-
-Detection constants and the rules for what counts as a regression live in the [design spec](docs/superpowers/specs/2026-12-02-regression-detective-design.md). Changes to thresholds or tests need a test that fails without them. Span names, attributes and versions are untrusted input: key records by them with a `Map` or `Object.create(null)`, and keep trace walks iterative or depth-capped.
+- TypeScript in strict mode. Follow the patterns around the code you change.
+- Keep functions focused and testable, and document public APIs.
+- Detection constants and the rules for what counts as a regression live in the [design spec](docs/superpowers/specs/2026-12-02-regression-detective-design.md). A change to thresholds or tests needs a test that fails without it.
+- Span names, attributes and versions are untrusted input: key records by them with a `Map` or `Object.create(null)`, and keep trace walks iterative or depth-capped.
+- Every number obsurve shows must come from ingested data. Never add hardcoded evidence or example output.
 
 ## Documentation
 
-- Update README.md for user-facing changes
-- Update docs/ for architectural changes
-- Include examples in your PRs
+Update the [README](README.md) for user-facing changes and `docs/` for architectural ones. If you change CLI output, update the examples that quote it (README, [tutorial](docs/tutorial.md)).
 
-## Community
+## Reporting bugs and security issues
 
-- Be respectful and constructive
-- Help others learn
-- Share your use cases
-- Report bugs with clear reproduction steps
+Use the issue templates for bugs and feature ideas. Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
-## Questions?
-
-Open an issue.
-
-Thank you for contributing.
+Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
