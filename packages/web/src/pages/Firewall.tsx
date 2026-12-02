@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Badge, Panel } from '../components/ui';
+import { LevelBadge, Panel } from '../components/ui';
 
 interface CardinalityWarning {
   severity: 'warning' | 'critical';
@@ -21,8 +21,6 @@ interface MetricCardinality {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
 
-// Maps, not object literals: these are indexed by values that arrive over the API.
-const CARDINALITY_TONE = new Map([['unbounded', 'bad'], ['high', 'warn'], ['medium', 'muted'], ['low', 'good']] as const);
 
 export default function Firewall() {
   const [warnings, setWarnings] = useState<CardinalityWarning[]>([]);
@@ -83,14 +81,14 @@ export default function Firewall() {
 
       <Panel title="Active warnings">
         {warnings.length ? (
-          <ul className="callouts">
+          <ul className="alerts">
             {warnings.map((warning, idx) => (
-              <li key={idx} className={`callout ${warning.severity === 'critical' ? 'bad' : 'warn'}`}>
-                <div className="callout-head">
-                  <Badge tone={warning.severity === 'critical' ? 'bad' : 'warn'}>{warning.severity.toUpperCase()}</Badge>
-                  <span className="num muted right">{warning.metric} / {warning.attribute}</span>
+              <li key={idx}>
+                <div className="alert-head">
+                  <LevelBadge level={warning.severity}>{warning.severity}</LevelBadge>
+                  <span className="strong">{warning.issue}</span>
+                  <span className="muted right alert-where">{warning.metric} / {warning.attribute}</span>
                 </div>
-                <p className="strong">{warning.issue}</p>
                 <p className="muted">{warning.recommendation}</p>
               </li>
             ))}
@@ -113,7 +111,7 @@ export default function Firewall() {
                     <tr key={attrIdx}>
                       <td className="num break">{attr.name}</td>
                       <td className="right num">{attr.uniqueValues.toLocaleString()}</td>
-                      <td className="right"><Badge tone={CARDINALITY_TONE.get(attr.type) ?? 'muted'}>{attr.type}</Badge></td>
+                      <td className="right"><LevelBadge level={attr.type}>{attr.type}</LevelBadge></td>
                     </tr>
                   ))}
                 </tbody>

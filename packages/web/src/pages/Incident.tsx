@@ -145,7 +145,7 @@ function Stat({ label, before, after, delta, bad, vs }: { label: string; before:
     <div className="stat-tile">
       <div className="label">{label}</div>
       <div className="value num">
-        <span className="before">{before}</span>
+        <span className={vs || before === after ? 'before' : 'before was'}>{before}</span>
         {vs ? <span className="vs">vs</span> : <><span className="arrow" aria-hidden="true">→</span><span className="sr-only">to</span></>}
         <span className={bad ? 'after bad' : 'after'}>{after}</span>
       </div>
@@ -294,7 +294,7 @@ function Changes({ inc }: { inc: Incident }) {
         {rows.map((r, i) => (
           <tr key={i}>
             <td><span className="cat">{r.kind}</span> <span className="num">{r.key}</span></td>
-            <td className="num">{val(r.before)}</td>
+            <td className="num was">{val(r.before)}</td>
             <td className="num strong">{val(r.after)}</td>
           </tr>
         ))}

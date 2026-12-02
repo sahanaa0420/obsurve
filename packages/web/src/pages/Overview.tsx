@@ -98,9 +98,9 @@ function GettingStarted() {
   return (
     <section className="panel empty" aria-labelledby="start">
       <h2 id="start">No services have reported yet</h2>
-      <p className="sub">Point your app's OpenTelemetry exporter at <span className="num">loop serve</span> and give every build a version:</p>
+      <p className="sub">Point your app's OpenTelemetry exporter at <code>loop serve</code> and give every build a version:</p>
       <pre className="code-block"><code>{`OTEL_EXPORTER_OTLP_ENDPOINT=http://${host}:4318\nOTEL_RESOURCE_ATTRIBUTES=service.version=<your version>`}</code></pre>
-      <p className="fine">Use the OTLP port <span className="num">loop serve</span> printed if you changed it from 4318. A new <span className="num">service.version</span> is a deploy: obsurve compares it with the previous one, endpoint by endpoint.</p>
+      <p className="fine">Use the OTLP port <code>loop serve</code> printed if you changed it from 4318. A new <code>service.version</code> is a deploy: obsurve compares it with the previous one, endpoint by endpoint.</p>
     </section>
   );
 }

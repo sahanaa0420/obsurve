@@ -19,7 +19,7 @@ function Checks({ name, checks }: { name: string; checks: DeployCheckRow[] }) {
             <b>{label}</b>
             {c.status === 'insufficient_data'
               ? <span className="num">n = {count(k.candidateRequests)}</span>
-              : <span className="num">p95 {ms(k.baselineP95)} → {ms(k.candidateP95)}</span>}
+              : <span className="num">p95 <span className={ms(k.baselineP95) === ms(k.candidateP95) ? undefined : 'was'}>{ms(k.baselineP95)}</span> → {ms(k.candidateP95)}</span>}
           </li>
         );
       })}
@@ -43,7 +43,7 @@ export default function Deploys() {
       <header className="page-head">
         {service && <nav className="crumbs" aria-label="Breadcrumb"><Link to="/deploys">All services</Link><span aria-hidden="true">/</span><span>{service}</span></nav>}
         <h1>Deploys</h1>
-        <p className="meta"><span>Each new <span className="num">service.version</span> is compared with the one before it, endpoint by endpoint, for 24 hours.</span>{data && <Stale error={error} />}</p>
+        <p className="meta"><span>Each new <code>service.version</code> is compared with the one before it, endpoint by endpoint, for 24 hours.</span>{data && <Stale error={error} />}</p>
       </header>
       {!data ? <PageState error={error} what="deploys" /> : !groups.size ? (
         <p className="quiet-note">{service ? `No deploys seen for ${service}.` : 'No deploys yet. Report service.version in your resource attributes and each new version shows up here.'}</p>

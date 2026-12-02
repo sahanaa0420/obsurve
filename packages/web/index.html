@@ -1,10 +1,19 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect x=%274%27 y=%274%27 width=%278%27 height=%278%27 rx=%271%27 transform=%27rotate(45 8 8)%27 fill=%27none%27 stroke=%27%238db4ff%27 stroke-width=%272%27/%3E%3C/svg%3E" />
+    <script>
+      // Theme before first paint: the stored choice, else the system setting (see ThemeToggle).
+      (function () {
+        var t;
+        try { t = localStorage.getItem('obsurve-theme'); } catch (e) {}
+        if (t !== 'light' && t !== 'dark') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', t);
+      })();
+    </script>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 50 50%27 fill=%27none%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2724%27 cy=%2724%27 r=%2717%27 stroke=%27%236b6f76%27 stroke-width=%275%27/%3E%3Cpath d=%27M36.5 36.5 47 47%27 stroke=%27%236b6f76%27 stroke-width=%276%27/%3E%3Cpath d=%27M21 30V18.5h14%27 stroke=%27%23d4342b%27 stroke-width=%274.5%27/%3E%3C/svg%3E" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
     <title>obsurve</title>
   </head>
   <body>

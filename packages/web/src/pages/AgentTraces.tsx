@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
-import { Badge, Panel } from '../components/ui';
+import { LevelBadge, Panel } from '../components/ui';
 
 interface Loop {
   type: string;
@@ -93,7 +93,7 @@ export default function AgentTraces() {
                   onClick={() => setSelectedTrace(trace.traceId)}>
                   <span className="goal">{trace.goal}</span>
                   <span className="muted">{formatDistanceToNow(trace.spans[0]?.startTime || Date.now(), { addSuffix: true })}</span>
-                  {trace.loops.length > 0 && <Badge tone="warn" dot>{trace.loops.length} loop(s) detected</Badge>}
+                  {trace.loops.length > 0 && <LevelBadge level="loop">{trace.loops.length} {trace.loops.length === 1 ? 'loop' : 'loops'} detected</LevelBadge>}
                 </button>
               </li>
             ))}
@@ -117,11 +117,13 @@ export default function AgentTraces() {
 
             {selected.loops.length > 0 && (
               <Panel title="Loop detection">
-                <ul className="callouts">
+                <ul className="alerts">
                   {selected.loops.map((loop, idx) => (
-                    <li key={idx} className="callout bad">
-                      <div className="callout-head"><Badge tone="bad">{loop.type.toUpperCase()} LOOP</Badge></div>
-                      <p>{loop.description}</p>
+                    <li key={idx}>
+                      <div className="alert-head">
+                        <LevelBadge level="loop">{loop.type} loop</LevelBadge>
+                        <span className="strong">{loop.description}</span>
+                      </div>
                       <p className="meta">
                         <span>Iterations: <span className="num">{loop.iterations}</span></span>
                         <span>Wasted: <span className="num">{loop.wastedTokens.toLocaleString()}</span> tokens</span>
