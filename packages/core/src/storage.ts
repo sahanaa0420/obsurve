@@ -1,6 +1,10 @@
 import Database from 'better-sqlite3';
 import {
   Incident,
+  SpanRow,
+  RequestRow,
+  DeployRow,
+  DeployCheckRow,
   AgentTrace,
   CardinalityReport,
   Policy,
@@ -17,7 +21,11 @@ export class Storage {
       path = getDbPath();
     }
     this.db = new Database(path);
+    if (path !== ':memory:') this.db.pragma('journal_mode = WAL');
+    this.db.pragma('synchronous = NORMAL');
+    this.db.pragma('busy_timeout = 5000');
     this.initSchema();
+    this.db.pragma('user_version = 2');
   }
 
   private initSchema() {
@@ -54,6 +62,27 @@ export class Storage {
         data TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS spans (trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT,
+        service TEXT NOT NULL, version TEXT NOT NULL, environment TEXT NOT NULL, name TEXT NOT NULL, kind INTEGER NOT NULL,
+        start_ms REAL NOT NULL, end_ms REAL NOT NULL, duration_ms REAL NOT NULL, is_error INTEGER NOT NULL,
+        is_entry INTEGER NOT NULL, endpoint TEXT, category TEXT NOT NULL, attributes TEXT NOT NULL, events TEXT NOT NULL,
+        profiled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (trace_id, span_id));
+      CREATE INDEX IF NOT EXISTS idx_spans_start ON spans(start_ms);
+      CREATE INDEX IF NOT EXISTS idx_spans_unprofiled ON spans(is_entry, profiled, end_ms);
+      CREATE TABLE IF NOT EXISTS requests (trace_id TEXT NOT NULL, span_id TEXT NOT NULL, service TEXT NOT NULL,
+        environment TEXT NOT NULL, version TEXT NOT NULL, endpoint TEXT NOT NULL, start_ms REAL NOT NULL,
+        duration_ms REAL NOT NULL, is_error INTEGER NOT NULL, profile TEXT NOT NULL, PRIMARY KEY (trace_id, span_id));
+      CREATE INDEX IF NOT EXISTS idx_requests_lookup ON requests(service, environment, endpoint, version, start_ms);
+      CREATE INDEX IF NOT EXISTS idx_requests_start ON requests(start_ms);
+      CREATE TABLE IF NOT EXISTS deploys (service TEXT NOT NULL, environment TEXT NOT NULL, version TEXT NOT NULL,
+        baseline_version TEXT, first_seen_ms REAL NOT NULL, last_seen_ms REAL NOT NULL, resource TEXT NOT NULL,
+        PRIMARY KEY (service, environment, version));
+      CREATE TABLE IF NOT EXISTS deploy_checks (service TEXT NOT NULL, environment TEXT NOT NULL, version TEXT NOT NULL,
+        endpoint TEXT NOT NULL, status TEXT NOT NULL, checked_ms REAL NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY (service, environment, version, endpoint));
+      CREATE TABLE IF NOT EXISTS flag_evaluations (service TEXT NOT NULL, environment TEXT NOT NULL, version TEXT NOT NULL,
+        key TEXT NOT NULL, variant TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (service, environment, version, key, variant));
+
       CREATE INDEX IF NOT EXISTS idx_incidents_timestamp ON incidents(timestamp);
       CREATE INDEX IF NOT EXISTS idx_incidents_fingerprint ON incidents(fingerprint);
       CREATE INDEX IF NOT EXISTS idx_agent_traces_timestamp ON agent_traces(timestamp);
@@ -64,7 +93,7 @@ export class Storage {
 
   saveIncident(incident: Incident): void {
     const stmt = this.db.prepare(`
-      INSERT INTO incidents (id, title, timestamp, severity, fingerprint, data)
+      INSERT OR REPLACE INTO incidents (id, title, timestamp, severity, fingerprint, data)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
@@ -84,14 +113,14 @@ export class Storage {
   }
 
   listIncidents(limit: number = 100): Incident[] {
-    const stmt = this.db.prepare(`
+    // Rows written by the pre-regression-detective format have no `analysis`; filter in SQL so LIMIT can't be starved by them.
+    const rows = this.db.prepare(`
       SELECT data FROM incidents
+      WHERE json_extract(data, '$.analysis') IS NOT NULL
       ORDER BY timestamp DESC
       LIMIT ?
-    `);
-    const rows = stmt.all(limit) as { data: string }[];
-    // Rows written by the pre-regression-detective format have no `analysis`; skip them.
-    return rows.map(row => JSON.parse(row.data) as Incident).filter(i => i.analysis);
+    `).all(limit) as { data: string }[];
+    return rows.map(row => JSON.parse(row.data) as Incident);
   }
 
   saveAgentTrace(trace: AgentTrace): void {
@@ -205,6 +234,210 @@ export class Storage {
     }
   }
 
+  transaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
+  }
+
+  insertSpans(spans: SpanRow[]): void {
+    const stmt = this.db.prepare(`INSERT OR REPLACE INTO spans
+      (trace_id, span_id, parent_span_id, service, version, environment, name, kind, start_ms, end_ms, duration_ms,
+       is_error, is_entry, endpoint, category, attributes, events, profiled)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`);
+    this.transaction(() => {
+      for (const s of spans) {
+        stmt.run(s.traceId, s.spanId, s.parentSpanId ?? null, s.service, s.version, s.environment, s.name, s.kind,
+          s.startMs, s.endMs, s.durationMs, s.isError ? 1 : 0, s.isEntry ? 1 : 0, s.endpoint ?? null, s.category,
+          JSON.stringify(s.attributes), JSON.stringify(s.events));
+      }
+    });
+  }
+
+  getTraceSpans(traceIds: string[]): SpanRow[] {
+    const out: SpanRow[] = [];
+    for (let i = 0; i < traceIds.length; i += 500) {
+      const ids = traceIds.slice(i, i + 500);
+      const rows = this.db.prepare(
+        `SELECT * FROM spans WHERE trace_id IN (${ids.map(() => '?').join(',')}) ORDER BY start_ms`
+      ).all(...ids) as SpanDbRow[];
+      for (const r of rows) out.push(toSpan(r));
+    }
+    return out;
+  }
+
+  unprofiledEntries(endedBeforeMs: number, limit: number): SpanRow[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM spans WHERE is_entry = 1 AND profiled = 0 AND end_ms < ? ORDER BY end_ms LIMIT ?'
+    ).all(endedBeforeMs, limit) as SpanDbRow[];
+    return rows.map(toSpan);
+  }
+
+  saveRequests(rows: RequestRow[]): void {
+    const ins = this.db.prepare(`INSERT OR REPLACE INTO requests
+      (trace_id, span_id, service, environment, version, endpoint, start_ms, duration_ms, is_error, profile)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const mark = this.db.prepare('UPDATE spans SET profiled = 1 WHERE trace_id = ? AND span_id = ?');
+    this.transaction(() => {
+      for (const r of rows) {
+        ins.run(r.traceId, r.spanId, r.service, r.environment, r.version, r.endpoint, r.startMs, r.durationMs,
+          r.isError ? 1 : 0, JSON.stringify(r.profile ?? {}));
+        mark.run(r.traceId, r.spanId);
+      }
+    });
+  }
+
+  listRequests(q: {
+    service: string; environment: string; endpoint?: string; version?: string;
+    fromMs?: number; toMs?: number; limit: number; withProfile?: boolean;
+  }): RequestRow[] {
+    const where = ['service = ?', 'environment = ?'];
+    const args: unknown[] = [q.service, q.environment];
+    if (q.endpoint !== undefined) { where.push('endpoint = ?'); args.push(q.endpoint); }
+    if (q.version !== undefined) { where.push('version = ?'); args.push(q.version); }
+    if (q.fromMs !== undefined) { where.push('start_ms >= ?'); args.push(q.fromMs); }
+    if (q.toMs !== undefined) { where.push('start_ms <= ?'); args.push(q.toMs); }
+    const rows = this.db.prepare(
+      `SELECT trace_id, span_id, service, environment, version, endpoint, start_ms, duration_ms, is_error,
+       ${q.withProfile ? 'profile' : 'NULL AS profile'}
+       FROM requests WHERE ${where.join(' AND ')} ORDER BY start_ms DESC LIMIT ?`
+    ).all(...args, q.limit) as Array<Record<string, any>>;
+    return rows.map(r => {
+      const row: RequestRow = {
+        traceId: r.trace_id, spanId: r.span_id, service: r.service, environment: r.environment, version: r.version,
+        endpoint: r.endpoint, startMs: r.start_ms, durationMs: r.duration_ms, isError: !!r.is_error,
+      };
+      if (q.withProfile) row.profile = JSON.parse(r.profile);
+      return row;
+    });
+  }
+
+  endpointsFor(service: string, environment: string, version: string): Array<{ endpoint: string; requests: number }> {
+    return this.db.prepare(`SELECT endpoint, COUNT(*) AS requests FROM requests
+      WHERE service = ? AND environment = ? AND version = ? GROUP BY endpoint ORDER BY requests DESC, endpoint`
+    ).all(service, environment, version) as Array<{ endpoint: string; requests: number }>;
+  }
+
+  versionCounts(service: string, environment: string, fromMs: number, toMs: number): Array<{ version: string; requests: number }> {
+    return this.db.prepare(`SELECT version, COUNT(*) AS requests FROM requests
+      WHERE service = ? AND environment = ? AND start_ms >= ? AND start_ms <= ? GROUP BY version ORDER BY requests DESC, version`
+    ).all(service, environment, fromMs, toMs) as Array<{ version: string; requests: number }>;
+  }
+
+  activeServices(sinceMs: number): Array<{ service: string; environment: string; requests: number; lastSeenMs: number }> {
+    return this.db.prepare(`SELECT service, environment, COUNT(*) AS requests, MAX(start_ms) AS lastSeenMs FROM requests
+      WHERE start_ms >= ? GROUP BY service, environment ORDER BY requests DESC`
+    ).all(sinceMs) as Array<{ service: string; environment: string; requests: number; lastSeenMs: number }>;
+  }
+
+  recordSeen(rows: Array<{ service: string; environment: string; version: string; resource: Record<string, unknown>; seenMs: number }>): void {
+    const stmt = this.db.prepare(`INSERT INTO deploys (service, environment, version, first_seen_ms, last_seen_ms, resource)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (service, environment, version) DO UPDATE SET
+        first_seen_ms = MIN(first_seen_ms, excluded.first_seen_ms),
+        last_seen_ms = MAX(last_seen_ms, excluded.last_seen_ms)`);
+    this.transaction(() => {
+      for (const r of rows) {
+        if (r.version === 'unversioned') continue;
+        stmt.run(r.service, r.environment, r.version, r.seenMs, r.seenMs, JSON.stringify(r.resource));
+      }
+    });
+  }
+
+  getDeploy(service: string, environment: string, version: string): DeployRow | null {
+    const r = this.db.prepare('SELECT * FROM deploys WHERE service = ? AND environment = ? AND version = ?')
+      .get(service, environment, version) as DeployDbRow | undefined;
+    return r ? toDeploy(r) : null;
+  }
+
+  listDeploys(opts: { service?: string; sinceMs?: number } = {}): DeployRow[] {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (opts.service !== undefined) { where.push('service = ?'); args.push(opts.service); }
+    if (opts.sinceMs !== undefined) { where.push('first_seen_ms >= ?'); args.push(opts.sinceMs); }
+    const rows = this.db.prepare(
+      `SELECT * FROM deploys ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY first_seen_ms DESC`
+    ).all(...args) as DeployDbRow[];
+    return rows.map(toDeploy);
+  }
+
+  setBaselineVersion(service: string, environment: string, version: string, baseline: string): void {
+    this.db.prepare('UPDATE deploys SET baseline_version = ? WHERE service = ? AND environment = ? AND version = ?')
+      .run(baseline, service, environment, version);
+  }
+
+  saveDeployCheck(row: DeployCheckRow): void {
+    this.db.prepare(`INSERT OR REPLACE INTO deploy_checks (service, environment, version, endpoint, status, checked_ms, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(row.service, row.environment, row.version, row.endpoint, row.status, row.checkedMs, JSON.stringify(row.check));
+  }
+
+  listDeployChecks(service: string, environment: string, version: string): DeployCheckRow[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM deploy_checks WHERE service = ? AND environment = ? AND version = ? ORDER BY endpoint'
+    ).all(service, environment, version) as Array<Record<string, any>>;
+    return rows.map(r => ({
+      service: r.service, environment: r.environment, version: r.version, endpoint: r.endpoint,
+      status: r.status, checkedMs: r.checked_ms, check: JSON.parse(r.data),
+    }));
+  }
+
+  addFlagEvaluations(rows: Array<{ service: string; environment: string; version: string; key: string; variant: string; count: number }>): void {
+    const stmt = this.db.prepare(`INSERT INTO flag_evaluations (service, environment, version, key, variant, count)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (service, environment, version, key, variant) DO UPDATE SET count = count + excluded.count`);
+    this.transaction(() => {
+      for (const r of rows) stmt.run(r.service, r.environment, r.version, r.key, r.variant, r.count);
+    });
+  }
+
+  flagVariants(service: string, environment: string, version: string): Record<string, Record<string, number>> {
+    const rows = this.db.prepare(
+      'SELECT key, variant, count FROM flag_evaluations WHERE service = ? AND environment = ? AND version = ?'
+    ).all(service, environment, version) as Array<{ key: string; variant: string; count: number }>;
+    const out: Record<string, Record<string, number>> = Object.create(null);
+    for (const r of rows) (out[r.key] ??= Object.create(null))[r.variant] = r.count;
+    return out;
+  }
+
+  nextIncidentId(): string {
+    const r = this.db.prepare(
+      `SELECT MAX(CAST(SUBSTR(id, 5) AS INTEGER)) AS n FROM incidents WHERE id GLOB 'INC-[0-9]*' AND id NOT GLOB 'INC-*[^0-9]*'`
+    ).get() as { n: number | null };
+    return `INC-${String((r.n ?? 0) + 1).padStart(4, '0')}`;
+  }
+
+  metricValues(service: string, name: RegExp, fromMs: number, toMs: number): number[] {
+    // ponytail: scans at most 20,000 newest metric signals in the window; add a metrics table if that is not enough.
+    const rows = this.db.prepare(`SELECT data FROM signals
+      WHERE type = 'metric' AND timestamp >= ? AND timestamp <= ?
+        AND json_extract(data, '$.data.resource."service.name"') = ?
+      ORDER BY timestamp DESC LIMIT 20000`).all(fromMs, toMs, service) as { data: string }[];
+    const out: number[] = [];
+    for (const row of rows) {
+      const d = JSON.parse(row.data).data;
+      if (d && typeof d.value === 'number' && typeof d.name === 'string' && name.test(d.name)) out.push(d.value);
+    }
+    return out;
+  }
+
+  prune(nowMs: number, opts: { spanRetentionMs: number; retentionMs: number; batch?: number }): { spans: number; requests: number; signals: number } {
+    const batch = opts.batch ?? 5000;
+    const del = (table: string, col: string, cutoff: number): number => {
+      const stmt = this.db.prepare(
+        `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`);
+      let total = 0;
+      for (;;) {
+        const n = stmt.run(cutoff, batch).changes;
+        total += n;
+        if (n < batch) return total;
+      }
+    };
+    return {
+      spans: del('spans', 'start_ms', nowMs - opts.spanRetentionMs),
+      requests: del('requests', 'start_ms', nowMs - opts.retentionMs),
+      signals: del('signals', 'timestamp', nowMs - opts.retentionMs),
+    };
+  }
+
   close(): void {
     this.db.close();
   }
@@ -216,4 +449,26 @@ function stringifyAttributes(attrs: Record<string, unknown> | undefined): Record
     out[key] = typeof value === 'string' ? value : JSON.stringify(value);
   }
   return out;
+}
+
+type SpanDbRow = Record<string, any>;
+type DeployDbRow = Record<string, any>;
+
+function toSpan(r: SpanDbRow): SpanRow {
+  const s: SpanRow = {
+    traceId: r.trace_id, spanId: r.span_id, service: r.service, version: r.version, environment: r.environment,
+    name: r.name, kind: r.kind, startMs: r.start_ms, endMs: r.end_ms, durationMs: r.duration_ms,
+    isError: !!r.is_error, isEntry: !!r.is_entry, category: r.category,
+    attributes: JSON.parse(r.attributes), events: JSON.parse(r.events),
+  };
+  if (r.parent_span_id !== null) s.parentSpanId = r.parent_span_id;
+  if (r.endpoint !== null) s.endpoint = r.endpoint;
+  return s;
+}
+
+function toDeploy(r: DeployDbRow): DeployRow {
+  return {
+    service: r.service, environment: r.environment, version: r.version, baselineVersion: r.baseline_version,
+    firstSeenMs: r.first_seen_ms, lastSeenMs: r.last_seen_ms, resource: JSON.parse(r.resource),
+  };
 }

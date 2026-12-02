@@ -1,5 +1,6 @@
 import { Storage } from '../storage';
-import { AgentTrace, Policy, Signal } from '../types';
+import { AgentTrace, Policy, Signal, SpanRow, RequestRow } from '../types';
+import { makeTempStorage } from './helpers/tmp-db';
 import { makeIncident } from './helpers/incident';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -265,5 +266,140 @@ describe('Storage', () => {
       const allSignals = storage.getSignals(undefined, 100);
       expect(allSignals.length).toBe(2);
     });
+  });
+});
+
+describe('Regression data', () => {
+  let storage: Storage;
+  beforeEach(() => { storage = new Storage(':memory:'); });
+  afterEach(() => storage.close());
+
+  const span = (i: number, over: Partial<SpanRow> = {}): SpanRow => ({
+    traceId: `t${i}`, spanId: `s${i}`, service: 'svc', version: '1', environment: 'prod', name: 'GET /x', kind: 2,
+    startMs: 1000 + i, endMs: 1100 + i, durationMs: 100, isError: false, isEntry: true, endpoint: 'GET /x',
+    category: 'http', attributes: { a: 1 }, events: [{ name: 'e', timestamp: 5, attributes: { k: 'v' } }], ...over,
+  });
+  const req = (i: number, over: Partial<RequestRow> = {}): RequestRow => ({
+    traceId: `t${i}`, spanId: `s${i}`, service: 'svc', environment: 'prod', version: '1', endpoint: 'GET /x',
+    startMs: 1000 + i, durationMs: 10, isError: false, profile: { op: [1, 1, 1, 0, 'db'] }, ...over,
+  });
+  const count = (t: string) => (storage['db'].prepare(`SELECT COUNT(*) c FROM ${t}`).get() as { c: number }).c;
+
+  it('round-trips spans idempotently', () => {
+    storage.insertSpans([span(1, { parentSpanId: 'p' }), span(2)]);
+    storage.insertSpans([span(1, { parentSpanId: 'p' })]);
+    expect(count('spans')).toBe(2);
+    const got = storage.getTraceSpans(['t1']);
+    expect(got).toEqual([span(1, { parentSpanId: 'p' })]);
+  });
+
+  it('unprofiledEntries excludes profiled, non-entry and late spans', () => {
+    storage.insertSpans([span(1), span(2), span(3, { isEntry: false }), span(4, { startMs: 9000, endMs: 9100 })]);
+    expect(storage.unprofiledEntries(2000, 10).map(s => s.traceId).sort()).toEqual(['t1', 't2']);
+    storage.saveRequests([req(1)]);
+    expect(storage.unprofiledEntries(2000, 10).map(s => s.traceId)).toEqual(['t2']);
+  });
+
+  it('listRequests filters, orders and omits profile by default', () => {
+    storage.saveRequests([req(1), req(2, { version: '2' }), req(3), req(4, { endpoint: 'GET /y' })]);
+    const q = { service: 'svc', environment: 'prod', limit: 10 };
+    expect(storage.listRequests({ ...q, endpoint: 'GET /x', version: '1' }).map(r => r.traceId)).toEqual(['t3', 't1']);
+    expect(storage.listRequests({ ...q, fromMs: 1002, toMs: 1003 }).map(r => r.traceId)).toEqual(['t3', 't2']);
+    expect(storage.listRequests({ ...q, limit: 1 })).toHaveLength(1);
+    expect(storage.listRequests(q)[0].profile).toBeUndefined();
+    expect(storage.listRequests({ ...q, withProfile: true })[0].profile).toEqual({ op: [1, 1, 1, 0, 'db'] });
+  });
+
+  it('endpointsFor, versionCounts, activeServices', () => {
+    storage.saveRequests([req(1), req(2), req(3, { endpoint: 'GET /y' }), req(4, { version: '2', startMs: 5000 }),
+      req(5, { environment: 'stg' })]);
+    expect(storage.endpointsFor('svc', 'prod', '1')).toEqual([
+      { endpoint: 'GET /x', requests: 2 }, { endpoint: 'GET /y', requests: 1 }]);
+    expect(storage.versionCounts('svc', 'prod', 0, 2000)).toEqual([{ version: '1', requests: 3 }]);
+    const a = storage.activeServices(0).sort((x, y) => x.environment.localeCompare(y.environment));
+    expect(a).toEqual([
+      { service: 'svc', environment: 'prod', requests: 4, lastSeenMs: 5000 },
+      { service: 'svc', environment: 'stg', requests: 1, lastSeenMs: 1005 }]);
+  });
+
+  it('recordSeen skips unversioned and keeps min/max', () => {
+    const r = (version: string, seenMs: number) => ({ service: 'svc', environment: 'prod', version, resource: { a: 1 }, seenMs });
+    storage.recordSeen([r('unversioned', 1), r('1', 200)]);
+    storage.recordSeen([r('1', 100)]);
+    expect(storage.listDeploys()).toHaveLength(1);
+    expect(storage.getDeploy('svc', 'prod', '1')).toMatchObject({ firstSeenMs: 100, lastSeenMs: 200, baselineVersion: null, resource: { a: 1 } });
+  });
+
+  it('survives restart: first seen and baseline kept', () => {
+    const t = makeTempStorage();
+    try {
+      const r = (seenMs: number) => ({ service: 'svc', environment: 'prod', version: '2', resource: {}, seenMs });
+      t.storage.recordSeen([r(100)]);
+      t.storage.setBaselineVersion('svc', 'prod', '2', '1');
+      t.storage.close();
+      const again = new Storage(t.dbPath);
+      again.recordSeen([r(900)]);
+      expect(again.getDeploy('svc', 'prod', '2')).toMatchObject({ firstSeenMs: 100, lastSeenMs: 900, baselineVersion: '1' });
+      again.close();
+    } finally { t.cleanup(); }
+  });
+
+  it('saves and lists deploy checks', () => {
+    const check = makeIncident().analysis.check;
+    storage.saveDeployCheck({ service: 'svc', environment: 'prod', version: '2', endpoint: 'GET /x', status: 'healthy', checkedMs: 1, check });
+    storage.saveDeployCheck({ service: 'svc', environment: 'prod', version: '2', endpoint: 'GET /x', status: 'regressed', checkedMs: 2, check });
+    const l = storage.listDeployChecks('svc', 'prod', '2');
+    expect(l).toHaveLength(1);
+    expect(l[0]).toMatchObject({ status: 'regressed', checkedMs: 2, check });
+  });
+
+  it('sums flag evaluations into a null-prototype map', () => {
+    const f = { service: 'svc', environment: 'prod', version: '1', key: 'experimental_cache', variant: 'on', count: 3 };
+    storage.addFlagEvaluations([f]);
+    storage.addFlagEvaluations([{ ...f, count: 4 }]);
+    const v = storage.flagVariants('svc', 'prod', '1');
+    expect(v).toEqual({ experimental_cache: { on: 7 } });
+    expect(Object.getPrototypeOf(v)).toBeNull();
+    expect(Object.getPrototypeOf(v.experimental_cache)).toBeNull();
+  });
+
+  it('nextIncidentId is sequential', () => {
+    expect(storage.nextIncidentId()).toBe('INC-0001');
+    storage.saveIncident(makeIncident({ id: 'INC-0002' }));
+    expect(storage.nextIncidentId()).toBe('INC-0003');
+  });
+
+  it('listIncidents is not starved by old-format rows', () => {
+    storage.saveIncident(makeIncident({ id: 'INC-1', timestamp: 1 }));
+    const ins = storage['db'].prepare('INSERT INTO incidents (id, title, timestamp, severity, fingerprint, data) VALUES (?, ?, ?, ?, ?, ?)');
+    for (let i = 0; i < 5; i++) ins.run(`OLD-${i}`, 'old', 100 + i, 'high', 'fp', '{"causalChain":[]}');
+    expect(storage.listIncidents(2).map(i => i.id)).toEqual(['INC-1']);
+  });
+
+  it('prune deletes old rows in batches and keeps deploys and incidents', () => {
+    storage.insertSpans([span(1, { startMs: 10 }), span(2, { startMs: 20 }), span(3, { startMs: 30 }), span(4, { startMs: 990 })]);
+    storage.saveRequests([req(1, { startMs: 10 }), req(2, { startMs: 20 }), req(3, { startMs: 500 })]);
+    storage.saveSignal({ id: 'a', timestamp: 10, type: 'metric', source: 's', data: {} });
+    storage.saveSignal({ id: 'b', timestamp: 990, type: 'metric', source: 's', data: {} });
+    storage.recordSeen([{ service: 'svc', environment: 'prod', version: '1', resource: {}, seenMs: 1 }]);
+    storage.saveIncident(makeIncident({ id: 'INC-0001', timestamp: 1 }));
+    const r = storage.prune(1000, { spanRetentionMs: 500, retentionMs: 900, batch: 2 });
+    expect(r).toEqual({ spans: 3, requests: 2, signals: 1 });
+    expect(count('spans')).toBe(1);
+    expect(count('requests')).toBe(1);
+    expect(count('signals')).toBe(1);
+    expect(storage.listDeploys()).toHaveLength(1);
+    expect(storage.listIncidents()).toHaveLength(1);
+  });
+
+  it('metricValues is scoped to service, window, name', () => {
+    const m = (id: string, ts: number, service: string, name: string, value: unknown) =>
+      storage.saveSignal({ id, timestamp: ts, type: 'metric', source: 's', data: { name, value, resource: { 'service.name': service } } });
+    m('1', 100, 'svc', 'http.rss', 5);
+    m('2', 100, 'other', 'http.rss', 6);
+    m('3', 999, 'svc', 'http.rss', 7);
+    m('4', 100, 'svc', 'cpu', 8);
+    m('5', 100, 'svc', 'http.rss', 'x');
+    expect(storage.metricValues('svc', /rss/, 0, 500)).toEqual([5]);
   });
 });
