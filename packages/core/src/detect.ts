@@ -5,7 +5,7 @@ export interface Sample { durations: number[]; errors: number }
 
 export const DETECTION = {
   alpha: 0.001, minRequests: 50, medianRise: 0.2, p95Rise: 0.2, minAbsMs: 5,
-  tailShare: 0.1, errorRise: 0.01, recoveredP95Slack: 0.1,
+  tailShare: 0.1, tailRankAlpha: 0.01, errorRise: 0.01, recoveredP95Slack: 0.1,
 };
 
 const rose = (base: number, cand: number, rise: number) =>
@@ -31,18 +31,17 @@ export function checkRegression(baseline: Sample, candidate: Sample, minRequests
   if (nb < minRequests || nc < minRequests) return out;
 
   out.mannWhitneyP = mannWhitneyGreaterP(b, c);
-  // The spec's binomial treats baseline p95 as exact; with finite baselines it is noisy, which alone
-  // false-positives ~1% of same-distribution pairs. Also require the baseline's own exceedance count
-  // (b > p95) to be significantly lower, i.e. take the larger (more conservative) of the two p-values.
-  // Tail path also needs corroborating rank evidence (mannWhitneyP < 0.01, looser than alpha): a lucky
-  // baseline-p95 draw alone must not open an incident.
+  // Tail path is stricter than a plain binomial test: the baseline p95 is estimated from a finite
+  // sample, so its true exceedance rate is not exactly 5%. Hence max(binomial, two-proportion on
+  // exceedance counts) plus a rank check (mannWhitneyP < tailRankAlpha).
+  // ponytail: small tail-only regressions at low n can be missed; upgrade path is a bootstrap CI on the p95 difference.
   const baseSlow = b.filter((d) => d > baselineP95).length;
   out.tailP = Math.max(binomialGreaterP(slow, nc, 0.05), twoProportionGreaterP(baseSlow, nb, slow, nc));
   out.errorP = twoProportionGreaterP(baseline.errors, nb, candidate.errors, nc);
   const { alpha } = DETECTION;
   out.latencyRegressed =
     (out.mannWhitneyP < alpha && rose(baselineP50, candidateP50, DETECTION.medianRise)) ||
-    (out.tailP < alpha && out.mannWhitneyP < 0.01 && tailShare >= DETECTION.tailShare && rose(baselineP95, candidateP95, DETECTION.p95Rise));
+    (out.tailP < alpha && out.mannWhitneyP < DETECTION.tailRankAlpha && tailShare >= DETECTION.tailShare && rose(baselineP95, candidateP95, DETECTION.p95Rise));
   out.errorsRegressed = out.errorP < alpha && candidateErrorRate - baselineErrorRate >= DETECTION.errorRise;
   out.status = out.latencyRegressed || out.errorsRegressed ? 'regressed' : 'healthy';
   return out;

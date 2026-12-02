@@ -127,7 +127,7 @@ Output (`Analysis`):
 
 Every 30 s (configurable), after profiling settled requests, for each deploy first seen in the last 24 h that has a baseline version (all reads from `requests`):
 - For each endpoint with ≥ `minRequests` (default 50) candidate requests and ≥ 50 baseline requests:
-  - **Latency**: regression if (Mann–Whitney U one-sided p < 0.001 **and** median up ≥ 20% and ≥ 5 ms) **or** (tail test: share of candidate requests slower than baseline p95 is significantly > 5% with binomial p < 0.001 **and** share ≥ 10% **and** p95 up ≥ 20% and ≥ 5 ms).
+  - **Latency**: regression if (Mann–Whitney U one-sided p < 0.001 **and** median up ≥ 20% and ≥ 5 ms) **or** (tail test: share of candidate requests slower than baseline p95 is significantly > 5% — p = max(binomial vs 5%, two-proportion vs the baseline's own exceedance count) < 0.001, because the baseline p95 is itself a noisy estimate — **and** Mann–Whitney p < 0.01 **and** share ≥ 10% **and** p95 up ≥ 20% and ≥ 5 ms). The plain binomial rule flagged 2 of 200 identical-distribution pairs, which violates the no-alert-spam anti-goal.
   - **Errors**: two-proportion z-test p < 0.001 **and** error rate up ≥ 1 percentage point.
   - If regressed and no open incident exists for (service, env, endpoint, candidate version): run the comparison engine, create an incident (severity from magnitude: p95 ×≥3 or error +10pp → critical, ×≥2 or +5pp → high, else medium), compute fingerprint + similar incidents, send webhook.
   - Deploy check results stored per endpoint (`watching`, `healthy`, `regressed`, `insufficient_data`) for the UI and `loop status`.
