@@ -171,6 +171,28 @@ describe('OTLPReceiver', () => {
       expect(({} as any).polluted).toBeUndefined();
     });
 
+    it('tolerates null containers and null attribute entries', async () => {
+      const body: any = traceBody('1');
+      body.resourceSpans.unshift(null);
+      body.resourceSpans[1].scopeSpans.unshift(null);
+      body.resourceSpans[1].resource.attributes.push(null);
+      body.resourceSpans[1].scopeSpans[1].spans[0].attributes.push(null, { value: {} });
+      await receiver.start();
+      const r = await fetch(`http://127.0.0.1:${receiver.getPort()}/v1/traces`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      expect(r.status).toBe(200);
+      expect(storage.getTraceSpans(['t1'])).toHaveLength(2);
+    });
+
+    it('skips flag evaluations with no variant or value', async () => {
+      const ev = { name: 'feature_flag', attributes: [kv('feature_flag.key', 'k')] };
+      await receiver.ingestTraces({ resourceSpans: [{ resource: res('checkout', '1'), scopeSpans: [{ spans: [
+        { traceId: 't4', spanId: 'a', name: 'x', startTimeUnixNano: nanos(T), endTimeUnixNano: nanos(T + 1), events: [ev] },
+      ] }] }] });
+      expect(storage.flagVariants('checkout', 'prod', '1')).toEqual({});
+    });
+
     it('uses now for start and end when start is missing', async () => {
       const before = Date.now();
       await receiver.ingestTraces({ resourceSpans: [{ scopeSpans: [{ spans: [

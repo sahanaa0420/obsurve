@@ -243,9 +243,11 @@ export class OTLPReceiver {
     const now = Date.now();
 
     for (const resourceSpan of otlpTrace.resourceSpans || []) {
+      if (!resourceSpan || typeof resourceSpan !== 'object') continue;
       const resourceAttrs = this.parseAttributes(resourceSpan.resource?.attributes);
       const id = resourceIdentity(resourceAttrs);
       for (const scopeSpan of resourceSpan.scopeSpans || []) {
+        if (!scopeSpan || typeof scopeSpan !== 'object') continue;
         for (const span of scopeSpan.spans || []) {
           if (!span || typeof span.traceId !== 'string' || !span.traceId || typeof span.spanId !== 'string' || !span.spanId) continue;
           if (!byTrace.has(span.traceId)) byTrace.set(span.traceId, []);
@@ -285,7 +287,9 @@ export class OTLPReceiver {
             const a = ev.attributes;
             const key = a['feature_flag.key'];
             if (key === undefined) continue;
-            const variant = a['feature_flag.result.variant'] ?? a['feature_flag.variant'] ?? String(a['feature_flag.result.value']);
+            const raw = a['feature_flag.result.variant'] ?? a['feature_flag.variant'] ?? a['feature_flag.result.value'];
+            if (raw === undefined || raw === null) continue;
+            const variant = String(raw);
             const fk = `${idKey}\0${String(key)}\0${String(variant)}`;
             const f = flags.get(fk);
             if (f) f.count++;
@@ -430,9 +434,11 @@ export class OTLPReceiver {
   private async processMetrics(otlpMetric: OTLPMetric) {
     this.refreshPolicies();
     for (const resourceMetric of otlpMetric.resourceMetrics || []) {
+      if (!resourceMetric || typeof resourceMetric !== 'object') continue;
       const resourceAttrs = this.parseAttributes(resourceMetric.resource?.attributes);
 
       for (const scopeMetric of resourceMetric.scopeMetrics || []) {
+        if (!scopeMetric || typeof scopeMetric !== 'object') continue;
         for (const metric of scopeMetric.metrics || []) {
           for (const kind of METRIC_KINDS) {
             const points = (metric[kind]?.dataPoints || []) as Array<OTLPNumberPoint & OTLPDistributionPoint>;
@@ -472,9 +478,11 @@ export class OTLPReceiver {
   private async processLogs(otlpLog: OTLPLog) {
     this.refreshPolicies();
     for (const resourceLog of otlpLog.resourceLogs || []) {
+      if (!resourceLog || typeof resourceLog !== 'object') continue;
       const resourceAttrs = this.parseAttributes(resourceLog.resource?.attributes);
 
       for (const scopeLog of resourceLog.scopeLogs || []) {
+        if (!scopeLog || typeof scopeLog !== 'object') continue;
         for (const logRecord of scopeLog.logRecords || []) {
           const timestamp = nanosToMillis(logRecord.timeUnixNano) ?? Date.now();
           const attributes = this.applyFirewall(
@@ -506,7 +514,8 @@ export class OTLPReceiver {
 
   private parseAttributes(attributes: OTLPKeyValue[] | undefined): Record<string, any> {
     const result: Record<string, any> = Object.create(null);
-    for (const attr of attributes || []) {
+    for (const attr of Array.isArray(attributes) ? attributes : []) {
+      if (typeof attr?.key !== 'string') continue;
       result[attr.key] = anyValueToJs(attr.value);
     }
     return result;
