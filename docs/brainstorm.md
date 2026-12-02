@@ -151,7 +151,7 @@ We can't build everything at once. These five features demonstrate the core thes
   - Drop high-cardinality attributes from metrics (keep in logs/traces)
   - Redact PII
   - Sample aggressively
-- CLI: `loop firewall analyze` shows projections
+- CLI: `loop firewall analyze` shows high-cardinality attributes
 
 **Why it matters:** Prevent the "$100K telemetry bill" incident. Prevent the "we leaked customer emails in metrics" incident.
 

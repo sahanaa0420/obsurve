@@ -69,7 +69,6 @@ export interface CardinalityReport {
   timestamp: number;
   metrics: MetricCardinality[];
   warnings: CardinalityWarning[];
-  projections: CardinalityProjection[];
 }
 
 export interface MetricCardinality {
@@ -93,13 +92,6 @@ export interface CardinalityWarning {
   recommendation: string;
 }
 
-export interface CardinalityProjection {
-  metric: string;
-  currentSeries: number;
-  projectedSeries: number;
-  costImpact: number;
-}
-
 export interface Policy {
   id: string;
   name: string;
@@ -119,7 +111,7 @@ export interface Action {
 }
 
 // Kept as-is from today's types.ts: Signal, CausalNode, Evidence, AgentTrace, AgentSpan, AgentMetrics, Loop,
-// CardinalityReport, MetricCardinality, AttributeCardinality, CardinalityWarning, CardinalityProjection,
+// CardinalityReport, MetricCardinality, AttributeCardinality, CardinalityWarning,
 // Policy, Condition, Action. Removed: ProductionSnapshot, Dependency, ModelVersion, FeatureFlag,
 // MetricSnapshot, Percentiles, ResourceSnapshot, old Incident, Resolution, Hypothesis, Prediction, Context,
 // HypothesisAgent, ScoredHypothesis.

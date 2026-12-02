@@ -343,7 +343,6 @@ interface CardinalityReport {
   timestamp: number;
   metrics: MetricCardinality[];
   warnings: CardinalityWarning[];
-  projections: CardinalityProjection[];
 }
 
 interface MetricCardinality {
@@ -365,13 +364,6 @@ interface CardinalityWarning {
   attribute: string;
   issue: string;
   recommendation: string;
-}
-
-interface CardinalityProjection {
-  metric: string;
-  currentSeries: number;
-  projectedSeries: number;
-  costImpact: number;
 }
 ```
 

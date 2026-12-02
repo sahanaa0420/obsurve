@@ -119,25 +119,6 @@ describe('CardinalityFirewall', () => {
       expect(report.metrics[0].currentSeries).toBeGreaterThan(1);
     });
 
-    it('should generate projections for growing cardinality', () => {
-      const metrics: MetricData[] = [];
-      for (let i = 0; i < 15000; i++) {
-        metrics.push({
-          name: 'database.queries',
-          attributes: { query_id: `query-${i}` },
-          value: 1,
-          timestamp: Date.now(),
-        });
-      }
-
-      const report = firewall.analyze(metrics);
-
-      expect(report.projections.length).toBeGreaterThan(0);
-      const projection = report.projections[0];
-      expect(projection.projectedSeries).toBeGreaterThan(projection.currentSeries);
-      expect(projection.costImpact).toBeGreaterThan(0);
-    });
-
     it('should provide examples of attribute values', () => {
       const metrics: MetricData[] = [
         { name: 'http.request.duration', attributes: { endpoint: '/api/users' }, value: 100, timestamp: Date.now() },
@@ -402,7 +383,6 @@ describe('CardinalityFirewall', () => {
 
       expect(report.metrics).toHaveLength(0);
       expect(report.warnings).toHaveLength(0);
-      expect(report.projections).toHaveLength(0);
     });
 
     it('should handle metrics with no attributes', () => {

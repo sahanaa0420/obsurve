@@ -3,7 +3,6 @@ import {
   MetricCardinality,
   AttributeCardinality,
   CardinalityWarning,
-  CardinalityProjection,
   Policy,
 } from './types';
 
@@ -23,7 +22,6 @@ export class CardinalityFirewall {
 
     const metricCards: MetricCardinality[] = [];
     const warnings: CardinalityWarning[] = [];
-    const projections: CardinalityProjection[] = [];
 
     for (const [metricName, attrs] of this.attributeValues) {
       const attributes: AttributeCardinality[] = [];
@@ -70,23 +68,12 @@ export class CardinalityFirewall {
         currentSeries,
         attributes,
       });
-
-      const projectedSeries = this.projectSeries(attributes);
-      if (projectedSeries > currentSeries * 2) {
-        projections.push({
-          metric: metricName,
-          currentSeries,
-          projectedSeries,
-          costImpact: (projectedSeries - currentSeries) * 0.0001,
-        });
-      }
     }
 
     return {
       timestamp: Date.now(),
       metrics: metricCards,
       warnings,
-      projections,
     };
   }
 
@@ -166,18 +153,6 @@ export class CardinalityFirewall {
 
   private estimateSeries(attributes: AttributeCardinality[]): number {
     return attributes.reduce((product, attr) => product * Math.max(attr.uniqueValues, 1), 1);
-  }
-
-  private projectSeries(attributes: AttributeCardinality[]): number {
-    return attributes.reduce((product, attr) => {
-      const projected =
-        attr.type === 'unbounded'
-          ? attr.uniqueValues * 10
-          : attr.type === 'high'
-            ? attr.uniqueValues * 2
-            : attr.uniqueValues;
-      return product * Math.max(projected, 1);
-    }, 1);
   }
 
   private matchesCondition(metric: MetricData, condition: any): boolean {

@@ -49,27 +49,6 @@ export async function firewallCommand(action: string) {
       console.log(chalk.green('✅ No cardinality issues detected\n'));
     }
 
-    if (report.projections.length > 0) {
-      console.log(chalk.bold('📈 Projections:\n'));
-
-      const projTable = new Table({
-        head: [chalk.cyan('Metric'), chalk.cyan('Current'), chalk.cyan('Projected'), chalk.cyan('Cost Impact')],
-        colWidths: [25, 15, 15, 15],
-      });
-
-      report.projections.forEach(proj => {
-        projTable.push([
-          proj.metric,
-          proj.currentSeries.toLocaleString(),
-          chalk.yellow(proj.projectedSeries.toLocaleString()),
-          chalk.red(`$${proj.costImpact.toFixed(2)}/mo`),
-        ]);
-      });
-
-      console.log(projTable.toString());
-      console.log();
-    }
-
     console.log(chalk.bold.cyan('💡 Recommendations:\n'));
     console.log(chalk.cyan('  • Remove high-cardinality attributes like session_id and user_email from metrics'));
     console.log(chalk.cyan('  • Use exemplars or traces to link metrics to specific sessions'));

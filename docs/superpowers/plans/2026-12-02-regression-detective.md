@@ -26,7 +26,7 @@
 
 ```ts
 // Kept as-is from today's types.ts: Signal, CausalNode, Evidence, AgentTrace, AgentSpan, AgentMetrics, Loop,
-// CardinalityReport, MetricCardinality, AttributeCardinality, CardinalityWarning, CardinalityProjection,
+// CardinalityReport, MetricCardinality, AttributeCardinality, CardinalityWarning,
 // Policy, Condition, Action. Removed: ProductionSnapshot, Dependency, ModelVersion, FeatureFlag,
 // MetricSnapshot, Percentiles, ResourceSnapshot, old Incident, Resolution, Hypothesis, Prediction, Context,
 // HypothesisAgent, ScoredHypothesis.
