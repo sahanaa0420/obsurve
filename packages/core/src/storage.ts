@@ -21,9 +21,9 @@ export class Storage {
       path = getDbPath();
     }
     this.db = new Database(path);
+    this.db.pragma('busy_timeout = 5000');
     if (path !== ':memory:') this.db.pragma('journal_mode = WAL');
     this.db.pragma('synchronous = NORMAL');
-    this.db.pragma('busy_timeout = 5000');
     this.initSchema();
     this.db.pragma('user_version = 2');
   }
@@ -406,11 +406,11 @@ export class Storage {
   }
 
   metricValues(service: string, name: RegExp, fromMs: number, toMs: number): number[] {
-    // ponytail: scans at most 20,000 newest metric signals in the window; add a metrics table if that is not enough.
-    const rows = this.db.prepare(`SELECT data FROM signals
-      WHERE type = 'metric' AND timestamp >= ? AND timestamp <= ?
-        AND json_extract(data, '$.data.resource."service.name"') = ?
-      ORDER BY timestamp DESC LIMIT 20000`).all(fromMs, toMs, service) as { data: string }[];
+    // ponytail: scans only the 20,000 newest metric signals in the window (then filters by service); add a metrics table if that is not enough.
+    const rows = this.db.prepare(`SELECT data FROM (
+        SELECT data FROM signals WHERE type = 'metric' AND timestamp >= ? AND timestamp <= ?
+        ORDER BY timestamp DESC LIMIT 20000)
+      WHERE json_extract(data, '$.data.resource."service.name"') = ?`).all(fromMs, toMs, service) as { data: string }[];
     const out: number[] = [];
     for (const row of rows) {
       const d = JSON.parse(row.data).data;
@@ -420,7 +420,7 @@ export class Storage {
   }
 
   prune(nowMs: number, opts: { spanRetentionMs: number; retentionMs: number; batch?: number }): { spans: number; requests: number; signals: number } {
-    const batch = opts.batch ?? 5000;
+    const batch = Math.max(1, Math.floor(opts.batch ?? 5000));
     const del = (table: string, col: string, cutoff: number): number => {
       const stmt = this.db.prepare(
         `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`);

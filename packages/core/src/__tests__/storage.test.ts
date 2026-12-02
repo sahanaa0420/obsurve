@@ -392,6 +392,16 @@ describe('Regression data', () => {
     expect(storage.listIncidents()).toHaveLength(1);
   });
 
+  it('prune terminates for batch 0 and -1', () => {
+    for (const batch of [0, -1]) {
+      storage.saveRequests([req(1, { startMs: 10 }), req(2, { startMs: 20 }), req(3, { startMs: 500 })]);
+      const r = storage.prune(1000, { spanRetentionMs: 500, retentionMs: 900, batch });
+      expect(r.requests).toBe(2);
+      storage.saveRequests([req(1, { startMs: 10 })]);
+      expect(storage.prune(1000, { spanRetentionMs: 500, retentionMs: 900, batch }).requests).toBe(1);
+    }
+  });
+
   it('metricValues is scoped to service, window, name', () => {
     const m = (id: string, ts: number, service: string, name: string, value: unknown) =>
       storage.saveSignal({ id, timestamp: ts, type: 'metric', source: 's', data: { name, value, resource: { 'service.name': service } } });
